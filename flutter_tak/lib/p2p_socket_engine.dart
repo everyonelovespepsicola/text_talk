@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 enum SocketConnectionType {
   localWifiSocket,
@@ -41,12 +42,83 @@ class P2pSocketEngine {
   Stream<String> get onStatusChanged => _statusController.stream;
   Stream<Map<String, dynamic>> get onP2pMessage => _messageController.stream;
 
-  // Returns list of available IPv4 candidates
+  String? _myPublicIpCandidate;
+  List<String> _stunCandidates = [];
+
+  // Resolves public NAT IP candidate using lightweight STUN server request
+  Future<String?> discoverPublicNatCandidate() async {
+    try {
+      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      socket.timeout(const Duration(seconds: 2));
+
+      // STUN Binding Request header bytes (RFC 5389)
+      final stunRequest = Uint8List.fromList([
+        0x00, 0x01, // Type: Binding Request
+        0x00, 0x00, // Length: 0
+        0x21, 0x12, 0xA4, 0x42, // Magic Cookie
+        // 12-byte Transaction ID
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C
+      ]);
+
+      // Public Google & Cloudflare STUN servers
+      final stunServers = [
+        "stun.l.google.com:19302",
+        "stun1.l.google.com:19302",
+      ];
+
+      for (final serverStr in stunServers) {
+        final parts = serverStr.split(':');
+        final addresses = await InternetAddress.lookup(parts[0]);
+        if (addresses.isNotEmpty) {
+          socket.send(stunRequest, addresses.first, int.parse(parts[1]));
+        }
+      }
+
+      await for (final event in socket) {
+        if (event == RawSocketEvent.read) {
+          final datagram = socket.receive();
+          if (datagram != null && datagram.data.length > 20) {
+            final data = datagram.data;
+            // Parse XOR-MAPPED-ADDRESS or MAPPED-ADDRESS attribute from STUN response
+            for (int i = 20; i < data.length - 4;) {
+              final attrType = (data[i] << 8) | data[i + 1];
+              final attrLen = (data[i + 2] << 8) | data[i + 3];
+              if (attrType == 0x0020 || attrType == 0x0001) { // XOR-MAPPED-ADDRESS or MAPPED-ADDRESS
+                if (i + 4 + attrLen <= data.length) {
+                  final port = ((data[i + 6] ^ (attrType == 0x0020 ? 0x21 : 0x00)) << 8) |
+                      (data[i + 7] ^ (attrType == 0x0020 ? 0x12 : 0x00));
+                  final ipParts = [
+                    data[i + 8] ^ (attrType == 0x0020 ? 0x21 : 0x00),
+                    data[i + 9] ^ (attrType == 0x0020 ? 0x12 : 0x00),
+                    data[i + 10] ^ (attrType == 0x0020 ? 0xA4 : 0x00),
+                    data[i + 11] ^ (attrType == 0x0020 ? 0x42 : 0x00),
+                  ];
+                  final publicIpStr = "${ipParts.join('.')}:$port";
+                  _myPublicIpCandidate = publicIpStr;
+                  socket.close();
+                  return publicIpStr;
+                }
+              }
+              i += 4 + attrLen;
+            }
+          }
+        }
+      }
+      socket.close();
+    } catch (_) {}
+    return null;
+  }
+
+  // Returns list of available IPv4 local & public STUN candidates
   List<String> getLocalCandidates() {
+    final candidates = <String>[];
     if (_myLocalIp != null && _myLocalIp!.isNotEmpty) {
-      return ["$_myLocalIp:$tcpPort"];
+      candidates.add("$_myLocalIp:$tcpPort");
     }
-    return [];
+    if (_myPublicIpCandidate != null && _myPublicIpCandidate!.isNotEmpty) {
+      candidates.add(_myPublicIpCandidate!);
+    }
+    return candidates;
   }
 
   // Connects directly to target candidate IP and port
@@ -58,11 +130,14 @@ class P2pSocketEngine {
     } catch (_) {}
   }
 
-  // Initialize Local Wi-Fi Direct Socket Session
+  // Initialize Local Wi-Fi Direct Socket Session & STUN NAT Probe
   Future<void> initSession(String roomPin, String myHandle) async {
     _activeRoomPin = roomPin.trim();
     _myHandle = myHandle;
     _myLocalIp = await _getLocalIpAddress();
+
+    // Probe public STUN candidate asynchronously
+    discoverPublicNatCandidate();
 
     await _startTcpServer();
     await _startUdpBeaconListener();
