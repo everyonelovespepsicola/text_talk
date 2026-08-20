@@ -1,0 +1,76 @@
+# ==================================================
+# TEXTTALK E2EE - FLUTTER AUTOMATED BUILD ORCHESTRATOR
+# ==================================================
+$ErrorActionPreference = "Stop"
+
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host "   TEXTTALK E2EE - FLUTTER BUILD ORCHESTRATOR      " -ForegroundColor Cyan
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host ""
+
+$SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
+$FLUTTER_SDK_DIR = "C:\src\flutter"
+$BIN_OUT = Join-Path (Split-Path -Parent $SCRIPT_DIR) "bin"
+
+# 1. Resolve Flutter SDK Environment
+Write-Host "[1/5] Resolving Flutter SDK Environment..." -ForegroundColor Yellow
+if (Test-Path "$FLUTTER_SDK_DIR\bin\flutter.bat") {
+    $env:PATH = "$FLUTTER_SDK_DIR\bin;$env:PATH"
+    Write-Host "    [+] Found Flutter SDK at $FLUTTER_SDK_DIR" -ForegroundColor Green
+} elseif (Get-Command "flutter" -ErrorAction SilentlyContinue) {
+    Write-Host "    [+] Using Flutter from system PATH" -ForegroundColor Green
+} else {
+    Write-Host "    [-] Flutter SDK not found! Cloning stable Flutter release..." -ForegroundColor Yellow
+    if (-not (Test-Path $FLUTTER_SDK_DIR)) { New-Item -ItemType Directory -Path $FLUTTER_SDK_DIR -Force }
+    git clone -b stable https://github.com/flutter/flutter.git $FLUTTER_SDK_DIR
+    $env:PATH = "$FLUTTER_SDK_DIR\bin;$env:PATH"
+}
+
+# 2. Configure Android SDK / Java Environment
+Write-Host "[2/5] Environment Verification & License Approval..." -ForegroundColor Yellow
+$JAVA_CMD = Get-Command "java" -ErrorAction SilentlyContinue
+if ($JAVA_CMD) {
+    Write-Host "    [+] Java Runtime: $($JAVA_CMD.Source)" -ForegroundColor Green
+}
+
+# Auto-approve Android SDK / NDK licenses
+$SDK_LIC_DIR = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\licenses"
+if (-not (Test-Path $SDK_LIC_DIR)) { New-Item -ItemType Directory -Path $SDK_LIC_DIR -Force | Out-Null }
+Set-Content -Path "$SDK_LIC_DIR\android-sdk-license" -Value "24333f8a63b6825ea9c5514f83c2829b004d1fee`n89330172875f108642f81739be1430402e306367`nd56f5187479451eabf01fb78af6dfcb131a6481e`ne675675ed4ba49f64f21624298732a3924d09f61" -Force
+Set-Content -Path "$SDK_LIC_DIR\android-sdk-preview-license" -Value "84831b9409646a918e30573bab4c9c91346d8abd" -Force
+Write-Host "    [+] Android SDK & NDK Licenses Auto-Approved!" -ForegroundColor Green
+
+# 3. Create Android Native Shell if missing
+Write-Host "[3/5] Resolving Flutter Android Platform Files..." -ForegroundColor Yellow
+Set-Location $SCRIPT_DIR
+
+if (-not (Test-Path "$SCRIPT_DIR\android")) {
+    Write-Host "    [+] Generating Android native project shell..." -ForegroundColor Yellow
+    flutter create . --platforms=android --org=com.texttalk.app --project-name=text_talk_flutter
+}
+
+# 4. Fetch Dart Dependencies
+Write-Host "[4/5] Resolving Dart Package Dependencies..." -ForegroundColor Yellow
+flutter pub get
+
+# 5. Compile Native Android APK Package
+Write-Host "[5/5] Compiling Android APK Package..." -ForegroundColor Yellow
+flutter build apk --debug
+
+# Copy Output APK to workspace bin directory
+if (-not (Test-Path $BIN_OUT)) { New-Item -ItemType Directory -Path $BIN_OUT -Force }
+
+$BUILT_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-debug.apk"
+$TARGET_APK = "$BIN_OUT\texttalk-1.0.4-flutter-debug.apk"
+
+if (Test-Path $BUILT_APK) {
+    Copy-Item -Path $BUILT_APK -Destination $TARGET_APK -Force
+    Write-Host ""
+    Write-Host "==================================================" -ForegroundColor Green
+    Write-Host "  [+] Flutter Android APK Package Ready!" -ForegroundColor Green
+    Write-Host "      Location: $TARGET_APK" -ForegroundColor Yellow
+    Write-Host "==================================================" -ForegroundColor Green
+} else {
+    Write-Host "[-] APK output file not found at $BUILT_APK" -ForegroundColor Red
+    exit 1
+}

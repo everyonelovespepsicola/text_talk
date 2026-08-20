@@ -1,0 +1,52 @@
+{
+    "public_servers": [
+        {
+            "name": "Public Relay Default (ntfy.sh)",
+            "url": "https://ntfy.sh",
+            "type": "public_relay",
+            "description": "Default public E2EE relay (ntfy.sh)"
+        },
+        {
+            "name": "Public Relay Europe (ntfy.de)",
+            "url": "https://ntfy.de",
+            "type": "public_relay",
+            "description": "Public E2EE relay (ntfy.de)"
+        },
+        {
+            "name": "Public Relay Community (ntfy.tchncs.de)",
+            "url": "https://ntfy.tchncs.de",
+            "type": "public_relay",
+            "description": "Public E2EE relay (tchncs.de)"
+        },
+        {
+            "name": "Public Relay Envs (ntfy.envs.net)",
+            "url": "https://ntfy.envs.net",
+            "type": "public_relay",
+            "description": "Public E2EE relay (envs.net)"
+        },
+        {
+            "name": "Public RustDesk Main (103.89.15.65)",
+            "url": "https://ntfy.sh",
+            "host": "103.89.15.65",
+            "port": 21116,
+            "type": "rustdesk_public",
+            "description": "Main RustDesk Signal & Relay"
+        },
+        {
+            "name": "Public RustDesk NY (rs-ny.rustdesk.com)",
+            "url": "https://ntfy.sh",
+            "host": "rs-ny.rustdesk.com",
+            "port": 21116,
+            "type": "rustdesk_public",
+            "description": "Public RustDesk US East Relay"
+        },
+        {
+            "name": "Public RustDesk SF (rs-sf.rustdesk.com)",
+            "url": "https://ntfy.sh",
+            "host": "rs-sf.rustdesk.com",
+            "port": 21116,
+            "type": "rustdesk_public",
+            "description": "Public RustDesk US West Relay"
+        }
+    ]
+}

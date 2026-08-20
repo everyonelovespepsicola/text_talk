@@ -1,0 +1,10 @@
+# Build outputs
+build/
+dist/
+bin/
+.buildozer/
+*.spec
+__pycache__/
+*.pyc
+.chat_history
+config.json

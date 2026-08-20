@@ -1,0 +1,569 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'chat_logic.dart';
+import 'p2p_socket_engine.dart';
+
+class ChatMessage {
+  final String sender;
+  String text;
+  final bool isMe;
+  final bool isChirp;
+  final bool isFile;
+  final String? fileName;
+  final DateTime timestamp;
+
+  ChatMessage({
+    required this.sender,
+    required this.text,
+    required this.isMe,
+    this.isChirp = false,
+    this.isFile = false,
+    this.fileName,
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
+}
+
+class ChatScreen extends StatefulWidget {
+  final String handle;
+  final String roomPin;
+  final String relayUrl;
+  final VoidCallback onExit;
+
+  const ChatScreen({
+    Key? key,
+    required this.handle,
+    required this.roomPin,
+    this.relayUrl = ChatLogic.defaultRelay,
+    required this.onExit,
+  }) : super(key: key);
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final List<ChatMessage> _messages = [];
+  final TextEditingController _textController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+
+  StreamSubscription<Map<String, dynamic>>? _subscription;
+  StreamSubscription<String>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketMsgSub;
+
+  final P2pSocketEngine _p2pSocketEngine = P2pSocketEngine();
+  String _connectionStatusText = "🌐 E2EE CLOUD RELAY";
+
+  final Map<String, Map<int, String>> _incomingFileChunks = {};
+  final Map<String, String> _incomingFileNames = {};
+  final Map<String, int> _incomingFileTotals = {};
+  final Map<String, ChatMessage> _incomingMsgMap = {};
+
+  bool _enableWalkie = true;
+  bool _showEmojiBar = false;
+
+  final List<String> _quickEmojis = ['👍', '🔥', '🔒', '🚀', '💬', '⚡', '🎧', '🔊', '❤️', '😊'];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFeatureToggles();
+    _initSocketEngine();
+    _startSession();
+  }
+
+  void _initSocketEngine() {
+    _socketStatusSub = _p2pSocketEngine.onStatusChanged.listen((status) {
+      if (mounted) {
+        setState(() {
+          _connectionStatusText = status;
+        });
+      }
+    });
+
+    _socketMsgSub = _p2pSocketEngine.onP2pMessage.listen((packet) {
+      _processIncomingPacket(packet);
+    });
+
+    _p2pSocketEngine.initSession(widget.roomPin, widget.handle);
+  }
+
+  Future<void> _loadFeatureToggles() async {
+    final toggles = await ChatLogic.loadFeatureToggles();
+    setState(() {
+      _enableWalkie = toggles['enable_walkie'] ?? true;
+    });
+  }
+
+  void _startSession() {
+    _messages.add(
+      ChatMessage(
+        sender: "System",
+        text: "Connected to Room ${widget.roomPin}! E2EE Active. Press CHIRP for alert.",
+        isMe: false,
+      ),
+    );
+
+    // Announce connection
+    final joinPacket = {
+      "type": "text",
+      "sender": widget.handle,
+      "text": "👋 Joined the chat room!",
+    };
+
+    if (_p2pSocketEngine.isDirectConnected) {
+      _p2pSocketEngine.sendSocketData(joinPacket);
+    } else {
+      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, joinPacket);
+    }
+
+    // Listen to incoming remote peer cloud messages
+    _subscription = ChatLogic.listenCloudMessages(
+      widget.relayUrl,
+      widget.roomPin,
+      widget.handle,
+    ).listen((packet) {
+      _processIncomingPacket(packet);
+    });
+  }
+
+  void _processIncomingPacket(Map<String, dynamic> packet) async {
+    final sender = packet['sender'] ?? 'Peer';
+    final type = packet['type'] ?? 'text';
+
+    if (type == 'text') {
+      final text = packet['text'] ?? '';
+      _addMessage(ChatMessage(sender: sender, text: text, isMe: false));
+    } else if (type == 'file_chunk') {
+      final fileId = packet['file_id'] ?? '';
+      final name = packet['file_name'] ?? 'attachment.dat';
+      final idx = packet['chunk_idx'] as int? ?? 0;
+      final total = packet['total_chunks'] as int? ?? 1;
+      final chunkData = packet['chunk_data'] ?? '';
+
+      _incomingFileChunks.putIfAbsent(fileId, () => {});
+      _incomingFileChunks[fileId]![idx] = chunkData.toString();
+      _incomingFileNames[fileId] = name;
+      _incomingFileTotals[fileId] = total;
+
+      final currentReceived = _incomingFileChunks[fileId]!.length;
+      final percent = ((currentReceived / total) * 100).toInt();
+
+      if (!_incomingMsgMap.containsKey(fileId)) {
+        final rxMsg = ChatMessage(
+          sender: sender,
+          text: "📥 Receiving $name ($percent%) [Chunk $currentReceived/$total]",
+          isMe: false,
+          isFile: true,
+          fileName: name,
+        );
+        _incomingMsgMap[fileId] = rxMsg;
+        _addMessage(rxMsg);
+      } else {
+        setState(() {
+          _incomingMsgMap[fileId]!.text =
+              "📥 Receiving $name ($percent%) [Chunk $currentReceived/$total]";
+        });
+      }
+
+      if (currentReceived == total) {
+        final buffer = StringBuffer();
+        for (int i = 0; i < total; i++) {
+          buffer.write(_incomingFileChunks[fileId]![i] ?? '');
+        }
+        final fullBase64 = buffer.toString();
+        final savedPath = await ChatLogic.saveReceivedFile(name, fullBase64);
+
+        final rxMsg = _incomingMsgMap[fileId];
+        if (rxMsg != null) {
+          setState(() {
+            rxMsg.text = savedPath.isNotEmpty
+                ? "📎 Received & saved file:\n$name\nSaved to Downloads/TextTalk/"
+                : "📎 Received file: $name";
+          });
+        }
+
+        _incomingFileChunks.remove(fileId);
+        _incomingFileNames.remove(fileId);
+        _incomingFileTotals.remove(fileId);
+        _incomingMsgMap.remove(fileId);
+      }
+    } else if (type == 'file') {
+      final name = packet['file_name'] ?? 'attachment.dat';
+      final fileData = packet['file_data'] ?? '';
+      String savedPath = "";
+      if (fileData.toString().isNotEmpty) {
+        savedPath = await ChatLogic.saveReceivedFile(name, fileData.toString());
+      }
+      _addMessage(
+        ChatMessage(
+          sender: sender,
+          text: savedPath.isNotEmpty
+              ? "📎 Received & saved file to Downloads/TextTalk/\n$name"
+              : "📎 Received file: $name",
+          isMe: false,
+          isFile: true,
+          fileName: name,
+        ),
+      );
+    } else if (type == 'chirp') {
+      _addMessage(
+        ChatMessage(
+          sender: sender,
+          text: ">>> [AUDIO CHIRP ALERT RECEIVED!] <<<",
+          isMe: false,
+          isChirp: true,
+        ),
+      );
+      ChatLogic.triggerHapticChirp();
+    }
+  }
+
+  void _addMessage(ChatMessage message) {
+    setState(() {
+      _messages.add(message);
+    });
+    _scrollToBottom();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _sendText() {
+    final text = _textController.text.trim();
+    if (text.isEmpty) return;
+
+    _textController.clear();
+    _addMessage(ChatMessage(sender: widget.handle, text: text, isMe: true));
+
+    final packet = {
+      "type": "text",
+      "sender": widget.handle,
+      "text": text,
+    };
+
+    if (_p2pSocketEngine.isDirectConnected) {
+      _p2pSocketEngine.sendSocketData(packet);
+    } else {
+      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+    }
+  }
+
+  void _sendChirp() {
+    _addMessage(
+      ChatMessage(
+        sender: widget.handle,
+        text: "[You sent a CHIRP sound alert!]",
+        isMe: true,
+        isChirp: true,
+      ),
+    );
+
+    final packet = {
+      "type": "chirp",
+      "sender": widget.handle,
+    };
+
+    if (_p2pSocketEngine.isDirectConnected) {
+      _p2pSocketEngine.sendSocketData(packet);
+    } else {
+      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+    }
+  }
+
+  Future<void> _pickAndSendFile() async {
+    if (!_p2pSocketEngine.isDirectConnected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('⚡ Direct File Transfers are active on Direct Local Wi-Fi Mode. Connect both devices to the same Wi-Fi to send files!'),
+          duration: Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+
+    try {
+      final result = await FilePicker.platform.pickFiles(withData: true);
+      if (result != null && result.files.single.name.isNotEmpty) {
+        final file = result.files.single;
+        final fileName = file.name;
+        final bytes = file.bytes;
+
+        String base64Str = "";
+        if (bytes != null) {
+          base64Str = base64Encode(bytes);
+        } else if (file.path != null) {
+          final f = File(file.path!);
+          base64Str = base64Encode(await f.readAsBytes());
+        }
+
+        if (base64Str.isEmpty) return;
+
+        final txMsg = ChatMessage(
+          sender: widget.handle,
+          text: "📤 Direct Local File Transfer: $fileName...",
+          isMe: true,
+          isFile: true,
+          fileName: fileName,
+        );
+        _addMessage(txMsg);
+
+        final filePacket = {
+          "type": "file",
+          "sender": widget.handle,
+          "file_name": fileName,
+          "file_data": base64Str,
+        };
+
+        _p2pSocketEngine.sendSocketData(filePacket);
+
+        setState(() {
+          txMsg.text = "📎 Sent local file attachment: $fileName";
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _appendEmoji(String emoji) {
+    _textController.text += emoji;
+    _textController.selection = TextSelection.fromPosition(
+      TextPosition(offset: _textController.text.length),
+    );
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    _socketStatusSub?.cancel();
+    _socketMsgSub?.cancel();
+    _p2pSocketEngine.dispose();
+    _textController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Color _getSenderBubbleColor(String sender, bool isMe, bool isChirp) {
+    if (isMe) return const Color(0xFF1E6091);
+    if (isChirp) return const Color(0xFF8B268B);
+    
+    final palette = [
+      const Color(0xFF1B5E20), // Emerald
+      const Color(0xFFE65100), // Terracotta
+      const Color(0xFF4A148C), // Violet
+      const Color(0xFF006064), // Teal
+      const Color(0xFF880E4F), // Crimson Rose
+      const Color(0xFF827717), // Olive Gold
+      const Color(0xFF1A237E), // Deep Indigo
+    ];
+    final hash = sender.hashCode.abs();
+    return palette[hash % palette.length];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0A0C10),
+      resizeToAvoidBottomInset: true, // Native Flutter IME keyboard viewport alignment
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF11141A),
+        elevation: 1,
+        automaticallyImplyLeading: false,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'PIN: ${widget.roomPin} | User: ${widget.handle}',
+              style: const TextStyle(color: Color(0xFF4DEAEA), fontSize: 14, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              _connectionStatusText,
+              style: TextStyle(
+                color: _connectionStatusText.contains("DIRECT") ? const Color(0xFF00FF66) : const Color(0xFF4CAF50),
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8.0),
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFD32F2F),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: widget.onExit,
+              child: const Text('Exit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+            ),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Message Log Viewport (Flexible scrollable area above input shelf)
+            Expanded(
+              child: ListView.builder(
+                controller: _scrollController,
+                padding: const EdgeInsets.all(10.0),
+                itemCount: _messages.length,
+                itemBuilder: (ctx, idx) {
+                  final msg = _messages[idx];
+                  final bubbleColor = _getSenderBubbleColor(msg.sender, msg.isMe, msg.isChirp);
+
+                  return Align(
+                    alignment: msg.isMe ? Alignment.centerRight : Alignment.centerLeft,
+                    child: Container(
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.of(context).size.width * 0.75,
+                      ),
+                      margin: const EdgeInsets.symmetric(vertical: 4.0),
+                      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+                      decoration: BoxDecoration(
+                        color: bubbleColor,
+                        borderRadius: BorderRadius.only(
+                          topLeft: const Radius.circular(14),
+                          topRight: const Radius.circular(14),
+                          bottomLeft: Radius.circular(msg.isMe ? 14 : 3),
+                          bottomRight: Radius.circular(msg.isMe ? 3 : 14),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment:
+                            msg.isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            msg.isMe ? "You" : msg.sender,
+                            style: TextStyle(
+                              color: msg.isMe ? const Color(0xFF70D0FF) : const Color(0xFFFFD0FF),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            msg.text,
+                            style: const TextStyle(color: Colors.white, fontSize: 14),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+
+            // Emoji Quick Toolbar Bar (Collapsible)
+            if (_showEmojiBar)
+              Container(
+                height: 42,
+                color: const Color(0xFF141822),
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  itemCount: _quickEmojis.length,
+                  itemBuilder: (ctx, idx) {
+                    final emoji = _quickEmojis[idx];
+                    return InkWell(
+                      onTap: () => _appendEmoji(emoji),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
+                        child: Text(emoji, style: const TextStyle(fontSize: 20)),
+                      ),
+                    );
+                  },
+                ),
+              ),
+
+            // Input Shelf Bar (Resting flush directly on top of the soft keyboard)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 6.0),
+              decoration: const BoxDecoration(
+                color: Color(0xFF101218),
+                border: Border(top: BorderSide(color: Color(0xFF1E222D), width: 1)),
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: Icon(_showEmojiBar ? Icons.keyboard : Icons.sentiment_satisfied_alt, color: const Color(0xFF4DEAEA)),
+                    onPressed: () => setState(() => _showEmojiBar = !_showEmojiBar),
+                    tooltip: 'Emoji Quick Toolbar',
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.attach_file, color: Color(0xFF2196F3)),
+                    onPressed: _pickAndSendFile,
+                    tooltip: 'Send Encrypted File',
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _textController,
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _sendText(),
+                      decoration: InputDecoration(
+                        hintText: 'Type message...',
+                        hintStyle: const TextStyle(color: Color(0xFF607080)),
+                        filled: true,
+                        fillColor: const Color(0xFF1A1D26),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(20),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  if (_enableWalkie)
+                    GestureDetector(
+                      onLongPressStart: (_) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('🎙️ Walkie-Talkie Recording Voice Note...')),
+                        );
+                      },
+                      onLongPressEnd: (_) {
+                        _sendChirp();
+                      },
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF9C27B0),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                        ),
+                        onPressed: _sendChirp,
+                        child: const Text('CHIRP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF2196F3),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                    ),
+                    onPressed: _sendText,
+                    child: const Text('SEND', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,222 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'theme_engine.dart';
+import 'chat_logic.dart';
+import 'connection_screen.dart';
+import 'chat_screen.dart';
+import 'settings_screen.dart';
+
+class PermissiveHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    return super.createHttpClient(context)
+      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+  }
+}
+
+void main() {
+  HttpOverrides.global = PermissiveHttpOverrides();
+  runApp(const TextTalkApp());
+}
+
+class TextTalkApp extends StatefulWidget {
+  const TextTalkApp({Key? key}) : super(key: key);
+
+  @override
+  State<TextTalkApp> createState() => _TextTalkAppState();
+}
+
+class _TextTalkAppState extends State<TextTalkApp> {
+  DarkThemePalette _activePalette = ThemeEngine.themes[0];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedTheme();
+  }
+
+  Future<void> _loadSavedTheme() async {
+    final city = await ChatLogic.loadThemeCity();
+    setState(() {
+      _activePalette = ThemeEngine.getThemeByName(city);
+    });
+  }
+
+  void _changeThemeCity(String city) {
+    setState(() {
+      _activePalette = ThemeEngine.getThemeByName(city);
+    });
+    ChatLogic.saveThemeCity(city);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'TextTalk E2EE Mobile Chat',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeEngine.buildTheme(_activePalette),
+      home: MainTabShell(
+        activePalette: _activePalette,
+        onThemeCityChanged: _changeThemeCity,
+      ),
+    );
+  }
+}
+
+class MainTabShell extends StatefulWidget {
+  final DarkThemePalette activePalette;
+  final Function(String city) onThemeCityChanged;
+
+  const MainTabShell({
+    Key? key,
+    required this.activePalette,
+    required this.onThemeCityChanged,
+  }) : super(key: key);
+
+  @override
+  State<MainTabShell> createState() => _MainTabShellState();
+}
+
+class _MainTabShellState extends State<MainTabShell> {
+  final GlobalKey<State<ConnectionScreen>> _connectionKey = GlobalKey();
+  int _currentIndex = 0;
+  String _activeHandle = "";
+  String _activeRoomPin = "";
+  bool _inActiveChatSession = false;
+  String _activeRelayUrl = ChatLogic.defaultRelay;
+
+  Future<void> _startChatSession(String handle, String pin) async {
+    final activeRelay = await ChatLogic.loadActiveRelay();
+    setState(() {
+      _activeHandle = handle;
+      _activeRoomPin = pin;
+      _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
+      _inActiveChatSession = true;
+      _currentIndex = 1; // Switch to Chat tab
+    });
+  }
+
+  void _exitChatSession() {
+    setState(() {
+      _inActiveChatSession = false;
+      _currentIndex = 0; // Switch to Connect tab
+    });
+    dynamic state = _connectionKey.currentState;
+    state?.refreshSavedData();
+  }
+
+  void _switchTab(int index) {
+    setState(() {
+      _currentIndex = index;
+    });
+    if (index == 0) {
+      dynamic state = _connectionKey.currentState;
+      state?.refreshSavedData();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Widget> pages = [
+      ConnectionScreen(key: _connectionKey, onConnect: _startChatSession),
+      _inActiveChatSession
+          ? ChatScreen(
+              handle: _activeHandle,
+              roomPin: _activeRoomPin,
+              relayUrl: _activeRelayUrl,
+              onExit: _exitChatSession,
+            )
+          : Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.chat_bubble_outline, size: 64, color: widget.activePalette.secondaryAccent),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'No Active Chat Session',
+                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Enter a Room PIN on the Connect tab to start chatting!',
+                    style: TextStyle(color: Color(0xFF708090), fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+      SettingsScreen(
+        onSettingsChanged: () {
+          dynamic state = _connectionKey.currentState;
+          state?.refreshSavedData();
+          setState(() {});
+        },
+      ),
+    ];
+
+    return Scaffold(
+      body: IndexedStack(
+        index: _currentIndex,
+        children: pages,
+      ),
+      bottomNavigationBar: Container(
+        height: 54,
+        decoration: BoxDecoration(
+          color: widget.activePalette.backgroundColor,
+          border: const Border(top: BorderSide(color: Color(0xFF161922), width: 1)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: _buildDockButton(
+                label: '[CONNECT]',
+                index: 0,
+                activeColor: widget.activePalette.primaryAccent,
+              ),
+            ),
+            Expanded(
+              child: _buildDockButton(
+                label: '[CHAT]',
+                index: 1,
+                activeColor: widget.activePalette.primaryAccent,
+              ),
+            ),
+            Expanded(
+              child: _buildDockButton(
+                label: '[SETTINGS]',
+                index: 2,
+                activeColor: widget.activePalette.primaryAccent,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDockButton({
+    required String label,
+    required int index,
+    required Color activeColor,
+  }) {
+    final isSelected = _currentIndex == index;
+    return InkWell(
+      onTap: () => _switchTab(index),
+      child: Container(
+        alignment: Alignment.center,
+        margin: const EdgeInsets.all(4.0),
+        decoration: BoxDecoration(
+          color: isSelected ? activeColor : const Color(0xFF161820),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+          ),
+        ),
+      ),
+    );
+  }
+}

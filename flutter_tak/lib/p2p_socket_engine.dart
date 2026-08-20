@@ -1,0 +1,205 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+enum SocketConnectionType {
+  localWifiSocket,
+  cloudRelay,
+}
+
+class P2pSocketEngine {
+  static const int udpPort = 8888;
+  static const int tcpPort = 8889;
+
+  RawDatagramSocket? _udpSocket;
+  ServerSocket? _tcpServer;
+  Socket? _activePeerSocket;
+  Timer? _beaconTimer;
+
+  String? _myLocalIp;
+  String _activeRoomPin = "";
+  String _myHandle = "";
+  bool _isInitiator = false;
+
+  SocketConnectionType _connectionType = SocketConnectionType.cloudRelay;
+
+  final StreamController<String> _statusController = StreamController<String>.broadcast();
+  final StreamController<Map<String, dynamic>> _messageController = StreamController<Map<String, dynamic>>.broadcast();
+
+  SocketConnectionType get connectionType => _connectionType;
+  bool get isDirectConnected => _activePeerSocket != null && _connectionType == SocketConnectionType.localWifiSocket;
+
+  String get connectionStatusText {
+    switch (_connectionType) {
+      case SocketConnectionType.localWifiSocket:
+        return "⚡ DIRECT LOCAL WI-FI (FAST)";
+      case SocketConnectionType.cloudRelay:
+        return "🌐 E2EE CLOUD RELAY";
+    }
+  }
+
+  Stream<String> get onStatusChanged => _statusController.stream;
+  Stream<Map<String, dynamic>> get onP2pMessage => _messageController.stream;
+
+  // Initialize Local Wi-Fi Direct Socket Session
+  Future<void> initSession(String roomPin, String myHandle) async {
+    _activeRoomPin = roomPin.trim();
+    _myHandle = myHandle;
+    _myLocalIp = await _getLocalIpAddress();
+
+    await _startTcpServer();
+    await _startUdpBeaconListener();
+    _startBeaconBroadcaster();
+  }
+
+  // Resolves local IPv4 network address
+  Future<String?> _getLocalIpAddress() async {
+    try {
+      final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (var interface in interfaces) {
+        for (var addr in interface.addresses) {
+          if (!addr.isLoopback && !addr.isLinkLocal && addr.address.startsWith("192.168.")) {
+            return addr.address;
+          }
+        }
+      }
+      for (var interface in interfaces) {
+        for (var addr in interface.addresses) {
+          if (!addr.isLoopback && !addr.isLinkLocal) {
+            return addr.address;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  // Starts local TCP Server Socket (Port 8889)
+  Future<void> _startTcpServer() async {
+    try {
+      _tcpServer = await ServerSocket.bind(InternetAddress.anyIPv4, tcpPort, shared: true);
+      _tcpServer?.listen((Socket clientSocket) {
+        _handleNewSocketConnection(clientSocket);
+      });
+    } catch (_) {}
+  }
+
+  // Listens for UDP Beacons (Port 8888)
+  Future<void> _startUdpBeaconListener() async {
+    try {
+      _udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, udpPort, reuseAddress: true, reusePort: true);
+      _udpSocket?.broadcastEnabled = true;
+      _udpSocket?.listen((RawSocketEvent event) {
+        if (event == RawSocketEvent.read) {
+          Datagram? dg = _udpSocket?.receive();
+          if (dg != null) {
+            final packetStr = utf8.decode(dg.data);
+            _processIncomingBeacon(packetStr, dg.address.address);
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  // Periodically broadcasts UDP beacon to local network
+  void _startBeaconBroadcaster() {
+    _beaconTimer?.cancel();
+    _beaconTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) {
+      if (_activeRoomPin.isEmpty || _udpSocket == null) return;
+      try {
+        final beaconPayload = "TEXTTALK_BEACON:$_activeRoomPin:$_myHandle:${_myLocalIp ?? ''}:$tcpPort";
+        final bytes = utf8.encode(beaconPayload);
+        _udpSocket?.send(bytes, InternetAddress("255.255.255.255"), udpPort);
+      } catch (_) {}
+    });
+  }
+
+  // Processes received UDP beacon packet
+  void _processIncomingBeacon(String beaconStr, String peerIp) {
+    if (!beaconStr.startsWith("TEXTTALK_BEACON:")) return;
+    final parts = beaconStr.split(":");
+    if (parts.length < 5) return;
+
+    final peerPin = parts[1].trim();
+    final peerHandle = parts[2];
+    final declaredIp = parts[3];
+
+    // Check if peer is in the same room PIN and not self
+    if (peerPin == _activeRoomPin && declaredIp != _myLocalIp && !isDirectConnected) {
+      final targetIp = declaredIp.isNotEmpty ? declaredIp : peerIp;
+      _connectToPeerTcpSocket(targetIp);
+    }
+  }
+
+  // Connects to peer's TCP Server Socket directly
+  Future<void> _connectToPeerTcpSocket(String peerIp) async {
+    if (isDirectConnected) return;
+    try {
+      final socket = await Socket.connect(peerIp, tcpPort, timeout: const Duration(seconds: 3));
+      _handleNewSocketConnection(socket);
+    } catch (_) {}
+  }
+
+  // Attaches event listeners to incoming / outgoing TCP socket
+  void _handleNewSocketConnection(Socket socket) {
+    if (_activePeerSocket != null) {
+      _activePeerSocket?.destroy();
+    }
+
+    _activePeerSocket = socket;
+    _connectionType = SocketConnectionType.localWifiSocket;
+    _statusController.add(connectionStatusText);
+
+    socket.listen(
+      (data) {
+        try {
+          final text = utf8.decode(data);
+          final lines = text.split('\n');
+          for (final line in lines) {
+            final trimmed = line.trim();
+            if (trimmed.isEmpty) continue;
+            try {
+              final jsonDict = jsonDecode(trimmed);
+              if (jsonDict is Map<String, dynamic>) {
+                _messageController.add(jsonDict);
+              }
+            } catch (_) {}
+          }
+        } catch (_) {}
+      },
+      onDone: () => _handleSocketDisconnected(),
+      onError: (_) => _handleSocketDisconnected(),
+    );
+  }
+
+  // Handles disconnection of local TCP socket
+  void _handleSocketDisconnected() {
+    _activePeerSocket = null;
+    _connectionType = SocketConnectionType.cloudRelay;
+    _statusController.add(connectionStatusText);
+  }
+
+  // Sends packet over direct TCP socket
+  Future<bool> sendSocketData(Map<String, dynamic> packetDict) async {
+    if (!isDirectConnected || _activePeerSocket == null) return false;
+    try {
+      final jsonStr = jsonEncode(packetDict);
+      _activePeerSocket?.writeln(jsonStr);
+      await _activePeerSocket?.flush();
+      return true;
+    } catch (_) {
+      _handleSocketDisconnected();
+      return false;
+    }
+  }
+
+  // Disposes socket engine resources cleanly
+  void dispose() {
+    _beaconTimer?.cancel();
+    _udpSocket?.close();
+    _activePeerSocket?.destroy();
+    _tcpServer?.close();
+    _statusController.close();
+    _messageController.close();
+  }
+}

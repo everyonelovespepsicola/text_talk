@@ -1,0 +1,11 @@
+{
+    "server_ip": "103.89.15.65",
+    "server_port": 21116,
+    "public_key": "TbX5ELi1SFqYzyv5SkZmsC9F8gvtor60EjLGYjZcMeY=",
+    "relay_fallback": "https://ntfy.sh",
+    "fallback_servers": [
+        "rs-ny.rustdesk.com",
+        "rs-sf.rustdesk.com",
+        "stun.l.google.com"
+    ]
+}
