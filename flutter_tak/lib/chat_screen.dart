@@ -296,7 +296,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  void _sendText() {
+  void _sendText() async {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
 
@@ -309,14 +309,17 @@ class _ChatScreenState extends State<ChatScreen> {
       "text": text,
     };
 
+    bool sentDirect = false;
     if (_p2pSocketEngine.isDirectConnected) {
-      _p2pSocketEngine.sendSocketData(packet);
-    } else {
+      sentDirect = await _p2pSocketEngine.sendSocketData(packet);
+    }
+
+    if (!sentDirect) {
       ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
     }
   }
 
-  void _sendChirp() {
+  void _sendChirp() async {
     _addMessage(
       ChatMessage(
         sender: widget.handle,
@@ -331,9 +334,12 @@ class _ChatScreenState extends State<ChatScreen> {
       "sender": widget.handle,
     };
 
+    bool sentDirect = false;
     if (_p2pSocketEngine.isDirectConnected) {
-      _p2pSocketEngine.sendSocketData(packet);
-    } else {
+      sentDirect = await _p2pSocketEngine.sendSocketData(packet);
+    }
+
+    if (!sentDirect) {
       ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
     }
   }

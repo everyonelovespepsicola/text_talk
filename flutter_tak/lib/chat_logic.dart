@@ -99,7 +99,7 @@ class ChatLogic {
 
       final targetUrls = <String>[];
 
-      // Add active user-selected relayUrl first
+      // 1. User active relay URL (HTTPS & HTTP)
       if (relayUrl.isNotEmpty) {
         if (!relayUrl.endsWith("/$topic")) {
           targetUrls.add("$relayUrl/$topic");
@@ -111,10 +111,13 @@ class ChatLogic {
         }
       }
 
-      // Add fallbacks
+      // 2. High-availability public relays for nested NAT traversal
       targetUrls.addAll([
-        "https://ntfy.envs.net/$topic",
         "https://ntfy.sh/$topic",
+        "http://ntfy.sh/$topic",
+        "https://ntfy.envs.net/$topic",
+        "http://ntfy.envs.net/$topic",
+        "https://ntfy.mstdn.social/$topic",
       ]);
 
       for (final urlStr in targetUrls) {
@@ -122,9 +125,12 @@ class ChatLogic {
           final url = Uri.parse(urlStr);
           final response = await http.post(
             url,
-            headers: {'Content-Type': 'text/plain'},
+            headers: {
+              'Content-Type': 'text/plain',
+              'Connection': 'close', // Prevent nested NAT socket pool exhaustion
+            },
             body: encryptedB64,
-          ).timeout(const Duration(seconds: 4));
+          ).timeout(const Duration(seconds: 3));
           if (response.statusCode == 200 || response.statusCode == 201) return true;
         } catch (_) {}
       }
