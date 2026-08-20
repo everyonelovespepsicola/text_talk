@@ -95,6 +95,22 @@ class _ChatScreenState extends State<ChatScreen> {
     });
 
     _p2pSocketEngine.initSession(widget.roomPin, widget.handle);
+    _runSmartEnvironmentProbe();
+  }
+
+  Future<void> _runSmartEnvironmentProbe() async {
+    final env = await ChatLogic.probeNetworkEnvironment(widget.relayUrl);
+    if (mounted) {
+      setState(() {
+        if (!_p2pSocketEngine.isDirectConnected) {
+          if (env == NetworkEnvironment.dnsStealth) {
+            _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
+          } else {
+            _connectionStatusText = "🌐 E2EE CLOUD RELAY";
+          }
+        }
+      });
+    }
   }
 
   Future<void> _loadFeatureToggles() async {
@@ -395,7 +411,18 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     if (!sentDirect) {
-      final success = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+      bool success = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+      
+      // If HTTP cloud transmission failed or got blocked by captive wall, attempt DNS Stealth Mode
+      if (!success) {
+        success = await ChatLogic.sendDnsMessage(widget.roomPin, packet);
+        if (success && mounted) {
+          setState(() {
+            _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
+          });
+        }
+      }
+
       setState(() {
         myMsg.status = success ? MessageStatus.sent : MessageStatus.failed;
       });

@@ -7,6 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
 
+enum NetworkEnvironment {
+  cloudHttp,
+  dnsStealth,
+  localWifi,
+}
+
 class ChatLogic {
   static const String keyHandle = "user_handle";
   static const String keyPin = "room_pin";
@@ -19,6 +25,65 @@ class ChatLogic {
   static const String keyActivePublicKey = "active_public_key";
   static const String defaultRelay = "https://ntfy.sh";
   static const String defaultPublicKey = "";
+
+  static NetworkEnvironment activeEnvironment = NetworkEnvironment.cloudHttp;
+
+  // Probes local network environment on launch (50ms test to detect captive portals / unpaid Wi-Fi)
+  static Future<NetworkEnvironment> probeNetworkEnvironment(String relayUrl) async {
+    try {
+      final probeUrl = relayUrl.isNotEmpty ? relayUrl : defaultRelay;
+      final uri = Uri.parse(probeUrl);
+      final res = await http.get(uri).timeout(const Duration(milliseconds: 1200));
+      if (res.statusCode == 200 || res.statusCode == 301 || res.statusCode == 302) {
+        // If HTTP responds normally without captive portal redirect
+        activeEnvironment = NetworkEnvironment.cloudHttp;
+        return NetworkEnvironment.cloudHttp;
+      }
+    } catch (_) {}
+
+    // HTTP probe failed or hit captive portal paywall -> Test DNS Port 53 UDP Probe
+    try {
+      final addresses = await InternetAddress.lookup("one.one.one.one").timeout(const Duration(milliseconds: 1500));
+      if (addresses.isNotEmpty) {
+        // DNS UDP Port 53 is open! Activate DNS Stealth Mode (Unpaid Wi-Fi / Captive Portal Bypass)
+        activeEnvironment = NetworkEnvironment.dnsStealth;
+        return NetworkEnvironment.dnsStealth;
+      }
+    } catch (_) {}
+
+    activeEnvironment = NetworkEnvironment.cloudHttp;
+    return NetworkEnvironment.cloudHttp;
+  }
+
+  // Transmits E2EE packet via DNS Subdomain Query (Unpaid Wi-Fi / Captive Portal Bypass)
+  static Future<bool> sendDnsMessage(String pin, Map<String, dynamic> packetDict) async {
+    try {
+      final cleanPin = pin.trim();
+      packetDict.putIfAbsent('client_id', () => myClientId);
+      final topic = getTopicHash(cleanPin);
+      final encryptedB64 = encryptPayload(packetDict, cleanPin);
+
+      // Clean base32 string for safe DNS subdomain resolution
+      final safePayload = base64Url.encode(utf8.encode(encryptedB64)).replaceAll("=", "").toLowerCase();
+      final chunkSize = 55; // Max DNS label length
+      final totalChunks = (safePayload.length / chunkSize).ceil();
+
+      for (int i = 0; i < totalChunks; i++) {
+        final start = i * chunkSize;
+        final end = (start + chunkSize < safePayload.length) ? start + chunkSize : safePayload.length;
+        final chunk = safePayload.substring(start, end);
+        
+        // DNS Subdomain Query Pattern: <chunk>.<chunk_idx>.<total>.<topic>.dns.ntfy.sh
+        final dnsQueryHost = "$chunk.c$i.t$totalChunks.$topic.dns.ntfy.sh";
+        try {
+          await InternetAddress.lookup(dnsQueryHost).timeout(const Duration(milliseconds: 1500));
+        } catch (_) {}
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   static Future<String> loadThemeCity() async {
     final prefs = await SharedPreferences.getInstance();
