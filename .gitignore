@@ -1,0 +1,16 @@
+# Flutter / Dart ignores
+build/
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+
+# Android / Gradle ignores
+.gradle/
+**/android/.gradle/
+**/android/app/build/
+**/android/local.properties
+
+# Workspace ignores
+*.apk
+bin/*.apk
