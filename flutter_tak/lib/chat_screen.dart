@@ -6,7 +6,10 @@ import 'package:file_picker/file_picker.dart';
 import 'chat_logic.dart';
 import 'p2p_socket_engine.dart';
 
+enum MessageStatus { sending, sent, delivered, failed }
+
 class ChatMessage {
+  final String id;
   final String sender;
   String text;
   final bool isMe;
@@ -14,16 +17,20 @@ class ChatMessage {
   final bool isFile;
   final String? fileName;
   final DateTime timestamp;
+  MessageStatus status;
 
   ChatMessage({
+    String? id,
     required this.sender,
     required this.text,
     required this.isMe,
     this.isChirp = false,
     this.isFile = false,
     this.fileName,
+    this.status = MessageStatus.delivered,
     DateTime? timestamp,
-  }) : timestamp = timestamp ?? DateTime.now();
+  })  : id = id ?? "msg_${DateTime.now().microsecondsSinceEpoch}",
+        timestamp = timestamp ?? DateTime.now();
 }
 
 class ChatScreen extends StatefulWidget {
@@ -132,10 +139,37 @@ class _ChatScreenState extends State<ChatScreen> {
   void _processIncomingPacket(Map<String, dynamic> packet) async {
     final sender = packet['sender'] ?? 'Peer';
     final type = packet['type'] ?? 'text';
+    final msgId = packet['msg_id'] ?? '';
 
-    if (type == 'text') {
+    // Automatically reply with reverse ACK confirmation packet for text/chirp/file messages
+    if (type != 'ack' && msgId.toString().isNotEmpty) {
+      final ackPacket = {
+        "type": "ack",
+        "sender": widget.handle,
+        "msg_id": msgId,
+      };
+      if (_p2pSocketEngine.isDirectConnected) {
+        _p2pSocketEngine.sendSocketData(ackPacket);
+      } else {
+        ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, ackPacket);
+      }
+    }
+
+    if (type == 'ack') {
+      final ackId = packet['msg_id'] ?? '';
+      if (ackId.toString().isNotEmpty) {
+        setState(() {
+          for (final msg in _messages) {
+            if (msg.id == ackId) {
+              msg.status = MessageStatus.delivered;
+              break;
+            }
+          }
+        });
+      }
+    } else if (type == 'text') {
       final text = packet['text'] ?? '';
-      _addMessage(ChatMessage(sender: sender, text: text, isMe: false));
+      _addMessage(ChatMessage(sender: sender, text: text, isMe: false, status: MessageStatus.delivered));
     } else if (type == 'file_offer') {
       final fileId = packet['file_id'] ?? '';
       final name = packet['file_name'] ?? 'attachment.dat';
@@ -301,10 +335,19 @@ class _ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
 
     _textController.clear();
-    _addMessage(ChatMessage(sender: widget.handle, text: text, isMe: true));
+    final msgId = "msg_${DateTime.now().microsecondsSinceEpoch}";
+    final myMsg = ChatMessage(
+      id: msgId,
+      sender: widget.handle,
+      text: text,
+      isMe: true,
+      status: MessageStatus.sending,
+    );
+    _addMessage(myMsg);
 
     final packet = {
       "type": "text",
+      "msg_id": msgId,
       "sender": widget.handle,
       "text": text,
     };
@@ -315,7 +358,14 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     if (!sentDirect) {
-      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+      final success = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+      setState(() {
+        myMsg.status = success ? MessageStatus.sent : MessageStatus.failed;
+      });
+    } else {
+      setState(() {
+        myMsg.status = MessageStatus.sent;
+      });
     }
   }
 
@@ -543,9 +593,29 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                           ),
                           const SizedBox(height: 2),
-                          Text(
-                            msg.text,
-                            style: const TextStyle(color: Colors.white, fontSize: 14),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                msg.text,
+                                style: const TextStyle(color: Colors.white, fontSize: 14),
+                              ),
+                              if (msg.isMe) ...[
+                                const SizedBox(width: 6),
+                                if (msg.status == MessageStatus.sending)
+                                  const SizedBox(
+                                    width: 10,
+                                    height: 10,
+                                    child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70),
+                                  )
+                                else if (msg.status == MessageStatus.sent)
+                                  const Icon(Icons.check, size: 14, color: Colors.white70)
+                                else if (msg.status == MessageStatus.delivered)
+                                  const Icon(Icons.done_all, size: 14, color: Color(0xFF00FF66))
+                                else if (msg.status == MessageStatus.failed)
+                                  const Icon(Icons.error_outline, size: 14, color: Color(0xFFFF5252)),
+                              ],
+                            ],
                           ),
                         ],
                       ),
