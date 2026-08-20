@@ -41,6 +41,23 @@ class P2pSocketEngine {
   Stream<String> get onStatusChanged => _statusController.stream;
   Stream<Map<String, dynamic>> get onP2pMessage => _messageController.stream;
 
+  // Returns list of available IPv4 candidates
+  List<String> getLocalCandidates() {
+    if (_myLocalIp != null && _myLocalIp!.isNotEmpty) {
+      return ["$_myLocalIp:$tcpPort"];
+    }
+    return [];
+  }
+
+  // Connects directly to target candidate IP and port
+  Future<void> connectToPeerIp(String peerIp, [int port = tcpPort]) async {
+    if (isDirectConnected || peerIp == _myLocalIp) return;
+    try {
+      final socket = await Socket.connect(peerIp, port, timeout: const Duration(seconds: 3));
+      _handleNewSocketConnection(socket);
+    } catch (_) {}
+  }
+
   // Initialize Local Wi-Fi Direct Socket Session
   Future<void> initSession(String roomPin, String myHandle) async {
     _activeRoomPin = roomPin.trim();

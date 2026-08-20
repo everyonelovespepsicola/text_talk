@@ -136,6 +136,46 @@ class _ChatScreenState extends State<ChatScreen> {
     if (type == 'text') {
       final text = packet['text'] ?? '';
       _addMessage(ChatMessage(sender: sender, text: text, isMe: false));
+    } else if (type == 'file_offer') {
+      final fileId = packet['file_id'] ?? '';
+      final name = packet['file_name'] ?? 'attachment.dat';
+      final size = packet['file_size'] as int? ?? 0;
+      final candidates = List<String>.from(packet['p2p_candidates'] ?? []);
+
+      _addMessage(ChatMessage(
+        sender: sender,
+        text: "📥 P2P File Offer: $name (${(size / 1024).toStringAsFixed(1)} KB). Establishing direct P2P highway...",
+        isMe: false,
+        isFile: true,
+        fileName: name,
+      ));
+
+      // Attempt fast P2P socket connection directly to candidates if available
+      for (final candidate in candidates) {
+        final parts = candidate.split(':');
+        if (parts.length == 2) {
+          _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+        }
+      }
+
+      // Send file_accept response via HTTP Meta Stream
+      final acceptPacket = ChatLogic.buildFileAcceptPacket(
+        sender: widget.handle,
+        fileId: fileId,
+        receiverCandidates: _p2pSocketEngine.getLocalCandidates(),
+      );
+      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, acceptPacket);
+
+    } else if (type == 'file_accept') {
+      final fileId = packet['file_id'] ?? '';
+      final candidates = List<String>.from(packet['p2p_candidates'] ?? []);
+
+      for (final candidate in candidates) {
+        final parts = candidate.split(':');
+        if (parts.length == 2) {
+          _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+        }
+      }
     } else if (type == 'file_chunk') {
       final fileId = packet['file_id'] ?? '';
       final name = packet['file_name'] ?? 'attachment.dat';
@@ -283,21 +323,12 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickAndSendFile() async {
-    if (!_p2pSocketEngine.isDirectConnected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('⚡ Direct File Transfers are active on Direct Local Wi-Fi Mode. Connect both devices to the same Wi-Fi to send files!'),
-          duration: Duration(seconds: 4),
-        ),
-      );
-      return;
-    }
-
     try {
       final result = await FilePicker.platform.pickFiles(withData: true);
       if (result != null && result.files.single.name.isNotEmpty) {
         final file = result.files.single;
         final fileName = file.name;
+        final fileSize = file.size;
         final bytes = file.bytes;
 
         String base64Str = "";
@@ -310,9 +341,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
         if (base64Str.isEmpty) return;
 
+        final fileId = "file_${DateTime.now().millisecondsSinceEpoch}";
         final txMsg = ChatMessage(
           sender: widget.handle,
-          text: "📤 Direct Local File Transfer: $fileName...",
+          text: "📤 Initiating File Transfer ($fileName - ${(fileSize / 1024).toStringAsFixed(1)} KB)...",
           isMe: true,
           isFile: true,
           fileName: fileName,
@@ -326,11 +358,46 @@ class _ChatScreenState extends State<ChatScreen> {
           "file_data": base64Str,
         };
 
-        _p2pSocketEngine.sendSocketData(filePacket);
+        // 1. Send P2P signal offer over HTTP meta stream first
+        final offerPacket = ChatLogic.buildFileOfferPacket(
+          sender: widget.handle,
+          fileName: fileName,
+          fileSize: fileSize,
+          fileId: fileId,
+          p2pCandidates: _p2pSocketEngine.getLocalCandidates(),
+        );
+        await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, offerPacket);
 
-        setState(() {
-          txMsg.text = "📎 Sent local file attachment: $fileName";
-        });
+        // 2. Transmit via direct P2P socket if connected; otherwise stream via chunked fallback
+        bool sentDirect = false;
+        if (_p2pSocketEngine.isDirectConnected) {
+          sentDirect = await _p2pSocketEngine.sendSocketData(filePacket);
+        }
+
+        if (sentDirect) {
+          setState(() {
+            txMsg.text = "⚡ Direct P2P File Transferred: $fileName";
+          });
+        } else {
+          // Stream via chunked encrypted relay pipeline with live progress bar feedback
+          await ChatLogic.sendLargeFileChunks(
+            relayUrl: widget.relayUrl,
+            pin: widget.roomPin,
+            sender: widget.handle,
+            fileName: fileName,
+            base64Data: base64Str,
+            onProgress: (progress, current, total) {
+              setState(() {
+                final percent = (progress * 100).toInt();
+                txMsg.text = "📤 Streaming $fileName ($percent%) [Chunk $current/$total]";
+              });
+            },
+          );
+
+          setState(() {
+            txMsg.text = "📎 File Sent Successfully: $fileName";
+          });
+        }
       }
     } catch (_) {}
   }
