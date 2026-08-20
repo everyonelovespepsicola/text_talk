@@ -142,13 +142,17 @@ class _ChatScreenState extends State<ChatScreen> {
       final size = packet['file_size'] as int? ?? 0;
       final candidates = List<String>.from(packet['p2p_candidates'] ?? []);
 
-      _addMessage(ChatMessage(
+      final offerMsg = ChatMessage(
         sender: sender,
         text: "📥 P2P File Offer: $name (${(size / 1024).toStringAsFixed(1)} KB). Establishing direct P2P highway...",
         isMe: false,
         isFile: true,
         fileName: name,
-      ));
+      );
+      if (fileId.isNotEmpty) {
+        _incomingMsgMap[fileId] = offerMsg;
+      }
+      _addMessage(offerMsg);
 
       // Attempt fast P2P socket connection directly to candidates if available
       for (final candidate in candidates) {
@@ -231,23 +235,35 @@ class _ChatScreenState extends State<ChatScreen> {
         _incomingMsgMap.remove(fileId);
       }
     } else if (type == 'file') {
+      final fileId = packet['file_id'] ?? '';
       final name = packet['file_name'] ?? 'attachment.dat';
       final fileData = packet['file_data'] ?? '';
       String savedPath = "";
       if (fileData.toString().isNotEmpty) {
         savedPath = await ChatLogic.saveReceivedFile(name, fileData.toString());
       }
-      _addMessage(
-        ChatMessage(
-          sender: sender,
-          text: savedPath.isNotEmpty
+      
+      final existingMsg = fileId.isNotEmpty ? _incomingMsgMap[fileId] : null;
+      if (existingMsg != null) {
+        setState(() {
+          existingMsg.text = savedPath.isNotEmpty
               ? "📎 Received & saved file to Downloads/TextTalk/\n$name"
-              : "📎 Received file: $name",
-          isMe: false,
-          isFile: true,
-          fileName: name,
-        ),
-      );
+              : "📎 Received file: $name";
+        });
+        _incomingMsgMap.remove(fileId);
+      } else {
+        _addMessage(
+          ChatMessage(
+            sender: sender,
+            text: savedPath.isNotEmpty
+                ? "📎 Received & saved file to Downloads/TextTalk/\n$name"
+                : "📎 Received file: $name",
+            isMe: false,
+            isFile: true,
+            fileName: name,
+          ),
+        );
+      }
     } else if (type == 'chirp') {
       _addMessage(
         ChatMessage(
@@ -354,6 +370,7 @@ class _ChatScreenState extends State<ChatScreen> {
         final filePacket = {
           "type": "file",
           "sender": widget.handle,
+          "file_id": fileId,
           "file_name": fileName,
           "file_data": base64Str,
         };
