@@ -136,13 +136,15 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  final Map<String, Timer> _pendingAckAckTimers = {};
+
   void _processIncomingPacket(Map<String, dynamic> packet) async {
     final sender = packet['sender'] ?? 'Peer';
     final type = packet['type'] ?? 'text';
     final msgId = packet['msg_id'] ?? '';
 
-    // Automatically reply with reverse ACK confirmation packet for text/chirp/file messages
-    if (type != 'ack' && msgId.toString().isNotEmpty) {
+    // 1. When receiving a message (text/file/chirp), reply with reverse ACK confirmation packet
+    if (type != 'ack' && type != 'ack_ack' && msgId.toString().isNotEmpty) {
       final ackPacket = {
         "type": "ack",
         "sender": widget.handle,
@@ -153,8 +155,23 @@ class _ChatScreenState extends State<ChatScreen> {
       } else {
         ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, ackPacket);
       }
+
+      // Start a 3.5s detection timer for ACK-ACK confirmation
+      _pendingAckAckTimers[msgId.toString()]?.cancel();
+      _pendingAckAckTimers[msgId.toString()] = Timer(const Duration(milliseconds: 3500), () {
+        // If no ACK-ACK arrived in 3.5s, nested router double wall detected!
+        // Immediately trigger outbound TCP sneak-through connection to sender
+        final senderCandidates = List<String>.from(packet['p2p_candidates'] ?? []);
+        for (final candidate in senderCandidates) {
+          final parts = candidate.split(':');
+          if (parts.length == 2) {
+            _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+          }
+        }
+      });
     }
 
+    // 2. When receiving an ACK packet, mark message delivered & reply with ACK-ACK response
     if (type == 'ack') {
       final ackId = packet['msg_id'] ?? '';
       if (ackId.toString().isNotEmpty) {
@@ -166,6 +183,25 @@ class _ChatScreenState extends State<ChatScreen> {
             }
           }
         });
+
+        // Fire ACK-ACK return packet to confirm 2-way path open
+        final ackAckPacket = {
+          "type": "ack_ack",
+          "sender": widget.handle,
+          "msg_id": ackId,
+        };
+        if (_p2pSocketEngine.isDirectConnected) {
+          _p2pSocketEngine.sendSocketData(ackAckPacket);
+        } else {
+          ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, ackAckPacket);
+        }
+      }
+    } else if (type == 'ack_ack') {
+      // 3. When receiving ACK-ACK, 2-way pipe is verified! Cancel nested router fallback timer
+      final ackAckId = packet['msg_id'] ?? '';
+      if (ackAckId.toString().isNotEmpty) {
+        _pendingAckAckTimers[ackAckId.toString()]?.cancel();
+        _pendingAckAckTimers.remove(ackAckId.toString());
       }
     } else if (type == 'text') {
       final text = packet['text'] ?? '';
@@ -350,6 +386,7 @@ class _ChatScreenState extends State<ChatScreen> {
       "msg_id": msgId,
       "sender": widget.handle,
       "text": text,
+      "p2p_candidates": _p2pSocketEngine.getLocalCandidates(),
     };
 
     bool sentDirect = false;

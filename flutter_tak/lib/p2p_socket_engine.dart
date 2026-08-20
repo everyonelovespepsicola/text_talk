@@ -121,13 +121,20 @@ class P2pSocketEngine {
     return candidates;
   }
 
-  // Connects directly to target candidate IP and port
+  // Connects directly to target candidate IP and port using RustDesk 5-packet probe sequence
   Future<void> connectToPeerIp(String peerIp, [int port = tcpPort]) async {
-    if (isDirectConnected || peerIp == _myLocalIp) return;
-    try {
-      final socket = await Socket.connect(peerIp, port, timeout: const Duration(seconds: 3));
-      _handleNewSocketConnection(socket);
-    } catch (_) {}
+    if (isDirectConnected || peerIp == _myLocalIp || peerIp.isEmpty) return;
+    
+    // RustDesk 5-packet burst sequence spaced 100ms apart
+    for (int i = 0; i < 5; i++) {
+      if (isDirectConnected) break;
+      try {
+        final socket = await Socket.connect(peerIp, port, timeout: const Duration(seconds: 2));
+        _handleNewSocketConnection(socket);
+        break; // Socket connected cleanly! Stop probe sequence.
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
   }
 
   // Initialize Local Wi-Fi Direct Socket Session & STUN NAT Probe
