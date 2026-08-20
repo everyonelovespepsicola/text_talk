@@ -30,6 +30,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _activeRelayUrl = ChatLogic.defaultRelay;
   String _activeRelayName = "Public Relay (ntfy.sh)";
+  String _selectedNetworkMode = "Auto"; // Options: Auto, HTTP, DNS, Local Wi-Fi
 
   @override
   void initState() {
@@ -53,6 +54,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _selectedPreset = _activeRelayName;
       }
     });
+  }
+
+  void _onNetworkModeChanged(String? val) {
+    if (val == null) return;
+    setState(() {
+      _selectedNetworkMode = val;
+    });
+    if (val == "Auto") {
+      ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
+    } else if (val == "DNS") {
+      ChatLogic.activeEnvironment = NetworkEnvironment.dnsStealth;
+    } else if (val == "Local Wi-Fi") {
+      ChatLogic.activeEnvironment = NetworkEnvironment.localWifi;
+    } else if (val == "HTTP") {
+      ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
+    }
+    widget.onSettingsChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('📡 Network Mode Forced: $val')),
+    );
   }
 
   Future<void> _toggleWalkie(bool? val) async {
@@ -223,6 +244,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       onPressed: _pingRelay,
                       child: const Text('Ping', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // Network Transport Mode Radio Button Card
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12.0),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF141D2D),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF1E3A5F), width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'NETWORK TRANSPORT PIPELINE MODE:',
+                      style: TextStyle(color: Color(0xFF4DEAEA), fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Force signaling method or leave Auto for smart network detection',
+                      style: TextStyle(color: Color(0xFF708090), fontSize: 11),
+                    ),
+                    const SizedBox(height: 6),
+                    Column(
+                      children: [
+                        RadioListTile<String>(
+                          dense: true,
+                          activeColor: const Color(0xFF4DEAEA),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('⚡ Auto (Smart Network Probe)', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                          subtitle: const Text('Probes network on launch & auto-selects optimal route', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                          value: 'Auto',
+                          groupValue: _selectedNetworkMode,
+                          onChanged: _onNetworkModeChanged,
+                        ),
+                        RadioListTile<String>(
+                          dense: true,
+                          activeColor: const Color(0xFF2196F3),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('🌐 HTTP / Cloud Relay', style: TextStyle(color: Colors.white, fontSize: 13)),
+                          subtitle: const Text('Standard web stream over ports 80/443', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                          value: 'HTTP',
+                          groupValue: _selectedNetworkMode,
+                          onChanged: _onNetworkModeChanged,
+                        ),
+                        RadioListTile<String>(
+                          dense: true,
+                          activeColor: const Color(0xFF00FF66),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('🛡️ DNS Stealth (Captive Portal / Unpaid Wi-Fi)', style: TextStyle(color: Colors.white, fontSize: 13)),
+                          subtitle: const Text('UDP Port 53 query signaling for hotel/Xfinity bypass', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                          value: 'DNS',
+                          groupValue: _selectedNetworkMode,
+                          onChanged: _onNetworkModeChanged,
+                        ),
+                        RadioListTile<String>(
+                          dense: true,
+                          activeColor: const Color(0xFFFFB74D),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('🔌 Local Wi-Fi Socket Direct', style: TextStyle(color: Colors.white, fontSize: 13)),
+                          subtitle: const Text('Direct LAN socket highway (ports 8888/8889)', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                          value: 'Local Wi-Fi',
+                          groupValue: _selectedNetworkMode,
+                          onChanged: _onNetworkModeChanged,
+                        ),
+                      ],
                     ),
                   ],
                 ),
