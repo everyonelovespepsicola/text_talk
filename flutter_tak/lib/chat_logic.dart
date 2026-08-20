@@ -231,6 +231,40 @@ class ChatLogic {
     }
   }
 
+  // Creates a lightweight P2P file offer signal packet for HTTP meta stream
+  static Map<String, dynamic> buildFileOfferPacket({
+    required String sender,
+    required String fileName,
+    required int fileSize,
+    required String fileId,
+    required List<String> p2pCandidates,
+  }) {
+    return {
+      "type": "file_offer",
+      "sender": sender,
+      "file_id": fileId,
+      "file_name": fileName,
+      "file_size": fileSize,
+      "p2p_candidates": p2pCandidates,
+      "timestamp": DateTime.now().millisecondsSinceEpoch,
+    };
+  }
+
+  // Creates a lightweight P2P file accept signal packet for HTTP meta stream
+  static Map<String, dynamic> buildFileAcceptPacket({
+    required String sender,
+    required String fileId,
+    required List<String> receiverCandidates,
+  }) {
+    return {
+      "type": "file_accept",
+      "sender": sender,
+      "file_id": fileId,
+      "p2p_candidates": receiverCandidates,
+      "timestamp": DateTime.now().millisecondsSinceEpoch,
+    };
+  }
+
   // Transmits large files in chunked E2EE slices
   static Future<void> sendLargeFileChunks({
     required String relayUrl,
