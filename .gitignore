@@ -14,3 +14,4 @@ build/
 # Workspace ignores
 *.apk
 bin/*.apk
+rustdesk/
