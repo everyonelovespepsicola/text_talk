@@ -288,27 +288,20 @@ class ChatLogic {
   static Stream<Map<String, dynamic>> listenCloudMessages(String relayUrl, String pin, String myUserHandle) async* {
     final topic = getTopicHash(pin);
     final seenIds = <String>{};
-
-    final baseUrls = <String>[
-      if (relayUrl.isNotEmpty) relayUrl,
-      if (relayUrl.startsWith("https://")) relayUrl.replaceFirst("https://", "http://"),
-      "https://ntfy.envs.net",
-      "https://ntfy.sh",
-    ];
-
-    int baseUrlIdx = 0;
+    final primaryUrl = relayUrl.isNotEmpty ? relayUrl : defaultRelay;
 
     while (true) {
-      final currentBaseUrl = baseUrls[baseUrlIdx % baseUrls.length];
-      
-      // 1. Try JSON stream listener first
+      bool streamSuccess = false;
+
+      // 1. Try JSON stream listener on primary relay
       try {
         final client = http.Client();
-        final streamUrl = "$currentBaseUrl/$topic/json?since=10m";
+        final streamUrl = "$primaryUrl/$topic/json?since=10m";
         final request = http.Request('GET', Uri.parse(streamUrl));
-        final response = await client.send(request).timeout(const Duration(seconds: 8));
+        final response = await client.send(request).timeout(const Duration(seconds: 10));
 
         if (response.statusCode == 200) {
+          streamSuccess = true;
           final stream = response.stream.transform(utf8.decoder).transform(const LineSplitter());
           await for (final line in stream) {
             final trimmed = line.trim();
@@ -340,9 +333,9 @@ class ChatLogic {
         client.close();
       } catch (_) {}
 
-      // 2. Immediate Poll Fallback (Guaranteed to work over cellular/mobile carriers)
+      // 2. Poll Fallback on primary relay (Guaranteed over cellular/mobile networks)
       try {
-        final pollUrl = "$currentBaseUrl/$topic/json?poll=1&since=5m";
+        final pollUrl = "$primaryUrl/$topic/json?poll=1&since=5m";
         final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 4));
         if (res.statusCode == 200) {
           final lines = res.body.split('\n');
@@ -375,8 +368,7 @@ class ChatLogic {
         }
       } catch (_) {}
 
-      baseUrlIdx++;
-      await Future.delayed(const Duration(seconds: 2));
+      await Future.delayed(const Duration(milliseconds: 1500));
     }
   }
 

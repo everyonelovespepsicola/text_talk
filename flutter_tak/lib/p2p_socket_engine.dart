@@ -14,13 +14,12 @@ class P2pSocketEngine {
 
   RawDatagramSocket? _udpSocket;
   ServerSocket? _tcpServer;
-  Socket? _activePeerSocket;
+  final List<Socket> _activePeerSockets = [];
   Timer? _beaconTimer;
 
   String? _myLocalIp;
   String _activeRoomPin = "";
   String _myHandle = "";
-  bool _isInitiator = false;
 
   SocketConnectionType _connectionType = SocketConnectionType.cloudRelay;
 
@@ -28,12 +27,12 @@ class P2pSocketEngine {
   final StreamController<Map<String, dynamic>> _messageController = StreamController<Map<String, dynamic>>.broadcast();
 
   SocketConnectionType get connectionType => _connectionType;
-  bool get isDirectConnected => _activePeerSocket != null && _connectionType == SocketConnectionType.localWifiSocket;
+  bool get isDirectConnected => _activePeerSockets.isNotEmpty && _connectionType == SocketConnectionType.localWifiSocket;
 
   String get connectionStatusText {
     switch (_connectionType) {
       case SocketConnectionType.localWifiSocket:
-        return "⚡ DIRECT LOCAL WI-FI (FAST)";
+        return "⚡ DIRECT LOCAL WI-FI (${_activePeerSockets.length} PEERS)";
       case SocketConnectionType.cloudRelay:
         return "🌐 E2EE CLOUD RELAY";
     }
@@ -43,7 +42,6 @@ class P2pSocketEngine {
   Stream<Map<String, dynamic>> get onP2pMessage => _messageController.stream;
 
   String? _myPublicIpCandidate;
-  List<String> _stunCandidates = [];
 
   // Resolves public NAT IP candidate using lightweight STUN server request
   Future<String?> discoverPublicNatCandidate() async {
@@ -123,11 +121,10 @@ class P2pSocketEngine {
 
   // Connects directly to target candidate IP and port using RustDesk 5-packet probe sequence
   Future<void> connectToPeerIp(String peerIp, [int port = tcpPort]) async {
-    if (isDirectConnected || peerIp == _myLocalIp || peerIp.isEmpty) return;
+    if (peerIp == _myLocalIp || peerIp.isEmpty) return;
     
     // RustDesk 5-packet burst sequence spaced 100ms apart
     for (int i = 0; i < 5; i++) {
-      if (isDirectConnected) break;
       try {
         final socket = await Socket.connect(peerIp, port, timeout: const Duration(seconds: 2));
         _handleNewSocketConnection(socket);
@@ -220,11 +217,10 @@ class P2pSocketEngine {
     if (parts.length < 5) return;
 
     final peerPin = parts[1].trim();
-    final peerHandle = parts[2];
     final declaredIp = parts[3];
 
     // Check if peer is in the same room PIN and not self
-    if (peerPin == _activeRoomPin && declaredIp != _myLocalIp && !isDirectConnected) {
+    if (peerPin == _activeRoomPin && declaredIp != _myLocalIp) {
       final targetIp = declaredIp.isNotEmpty ? declaredIp : peerIp;
       _connectToPeerTcpSocket(targetIp);
     }
@@ -232,7 +228,6 @@ class P2pSocketEngine {
 
   // Connects to peer's TCP Server Socket directly
   Future<void> _connectToPeerTcpSocket(String peerIp) async {
-    if (isDirectConnected) return;
     try {
       final socket = await Socket.connect(peerIp, tcpPort, timeout: const Duration(seconds: 3));
       _handleNewSocketConnection(socket);
@@ -241,11 +236,15 @@ class P2pSocketEngine {
 
   // Attaches event listeners to incoming / outgoing TCP socket
   void _handleNewSocketConnection(Socket socket) {
-    if (_activePeerSocket != null) {
-      _activePeerSocket?.destroy();
+    // Avoid duplicate connections to same remote address
+    final remoteIp = socket.remoteAddress.address;
+    final exists = _activePeerSockets.any((s) => s.remoteAddress.address == remoteIp);
+    if (exists) {
+      socket.destroy();
+      return;
     }
 
-    _activePeerSocket = socket;
+    _activePeerSockets.add(socket);
     _connectionType = SocketConnectionType.localWifiSocket;
     _statusController.add(connectionStatusText);
 
@@ -266,37 +265,58 @@ class P2pSocketEngine {
           }
         } catch (_) {}
       },
-      onDone: () => _handleSocketDisconnected(),
-      onError: (_) => _handleSocketDisconnected(),
+      onDone: () => _handleSocketDisconnected(socket),
+      onError: (_) => _handleSocketDisconnected(socket),
     );
   }
 
   // Handles disconnection of local TCP socket
-  void _handleSocketDisconnected() {
-    _activePeerSocket = null;
-    _connectionType = SocketConnectionType.cloudRelay;
+  void _handleSocketDisconnected(Socket socket) {
+    _activePeerSockets.remove(socket);
+    try {
+      socket.destroy();
+    } catch (_) {}
+
+    if (_activePeerSockets.isEmpty) {
+      _connectionType = SocketConnectionType.cloudRelay;
+    }
     _statusController.add(connectionStatusText);
   }
 
-  // Sends packet over direct TCP socket
+  // Sends packet over direct TCP socket to all connected peers in room
   Future<bool> sendSocketData(Map<String, dynamic> packetDict) async {
-    if (!isDirectConnected || _activePeerSocket == null) return false;
-    try {
-      final jsonStr = jsonEncode(packetDict);
-      _activePeerSocket?.writeln(jsonStr);
-      await _activePeerSocket?.flush();
-      return true;
-    } catch (_) {
-      _handleSocketDisconnected();
-      return false;
+    if (_activePeerSockets.isEmpty) return false;
+    bool success = false;
+    final jsonStr = jsonEncode(packetDict);
+    final deadSockets = <Socket>[];
+
+    for (final socket in _activePeerSockets) {
+      try {
+        socket.writeln(jsonStr);
+        await socket.flush();
+        success = true;
+      } catch (_) {
+        deadSockets.add(socket);
+      }
     }
+
+    for (final dead in deadSockets) {
+      _handleSocketDisconnected(dead);
+    }
+
+    return success;
   }
 
   // Disposes socket engine resources cleanly
   void dispose() {
     _beaconTimer?.cancel();
     _udpSocket?.close();
-    _activePeerSocket?.destroy();
+    for (final s in _activePeerSockets) {
+      try {
+        s.destroy();
+      } catch (_) {}
+    }
+    _activePeerSockets.clear();
     _tcpServer?.close();
     _statusController.close();
     _messageController.close();
