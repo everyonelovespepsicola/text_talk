@@ -41,8 +41,11 @@ class ChatLogic {
       }
     } catch (_) {}
 
+    // Target DNS server IPs for direct Port 53 UDP penetration (ISP real DNS + Public DNS)
+    // Direct UDP socket bypasses captive portal OS-level DNS proxies
     // HTTP probe failed or hit captive portal paywall -> Test DNS Port 53 UDP Probe
     try {
+      await _sendRawDnsPacket("one.one.one.one");
       final addresses = await InternetAddress.lookup("one.one.one.one").timeout(const Duration(milliseconds: 1500));
       if (addresses.isNotEmpty) {
         // DNS UDP Port 53 is open! Activate DNS Stealth Mode (Unpaid Wi-Fi / Captive Portal Bypass)
@@ -53,6 +56,83 @@ class ChatLogic {
 
     activeEnvironment = NetworkEnvironment.cloudHttp;
     return NetworkEnvironment.cloudHttp;
+  }
+
+  static final List<String> targetDnsServersIpv4 = [
+    "75.75.75.75",       // Xfinity Primary IPv4 DNS
+    "75.75.75.76",       // Xfinity Secondary IPv4 DNS
+    "1.1.1.1",           // Cloudflare Primary
+    "1.0.0.1",           // Cloudflare Secondary
+    "8.8.8.8",           // Google Primary
+    "8.8.4.4",           // Google Secondary
+    "9.9.9.9",           // Quad9
+  ];
+
+  static final List<String> targetDnsServersIpv6 = [
+    "2001:558:feed::2",  // Xfinity Primary IPv6 DNS
+    "2001:558:feed::1",  // Xfinity Secondary IPv6 DNS
+    "2606:4700:4700::1111", // Cloudflare IPv6
+    "2001:4860:4860::8888", // Google IPv6
+  ];
+
+  // Builds a standard A-record DNS query packet (12-byte header + qname + qtype + qclass)
+  static List<int> _buildDnsQueryPacket(String domain) {
+    final buffer = <int>[];
+    // 12-Byte Header
+    buffer.addAll([0x12, 0x34]); // Transaction ID
+    buffer.addAll([0x01, 0x00]); // Standard query, recursion desired
+    buffer.addAll([0x00, 0x01]); // QDCOUNT: 1 question
+    buffer.addAll([0x00, 0x00]); // ANCOUNT: 0
+    buffer.addAll([0x00, 0x00]); // NSCOUNT: 0
+    buffer.addAll([0x00, 0x00]); // ARCOUNT: 0
+
+    // Question QNAME (Labels)
+    final labels = domain.split('.');
+    for (final label in labels) {
+      final bytes = utf8.encode(label);
+      buffer.add(bytes.length);
+      buffer.addAll(bytes);
+    }
+    buffer.add(0x00); // Null byte ends QNAME
+
+    // QTYPE & QCLASS
+    buffer.addAll([0x00, 0x01]); // QTYPE: A Record
+    buffer.addAll([0x00, 0x01]); // QCLASS: IN (Internet)
+    return buffer;
+  }
+
+  // Sends raw UDP DNS packet directly to explicit target DNS servers (bypassing OS DNS proxy)
+  static Future<void> _sendRawDnsPacket(String dnsQueryHost) async {
+    final packet = _buildDnsQueryPacket(dnsQueryHost);
+
+    // 1. Direct IPv4 UDP Socket to explicit DNS Server IPs
+    try {
+      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      for (final serverIp in targetDnsServersIpv4) {
+        try {
+          socket.send(packet, InternetAddress(serverIp), 53);
+        } catch (_) {}
+      }
+      await Future.delayed(const Duration(milliseconds: 30));
+      socket.close();
+    } catch (_) {}
+
+    // 2. Direct IPv6 UDP Socket to explicit IPv6 DNS Server IPs
+    try {
+      final socketV6 = await RawDatagramSocket.bind(InternetAddress.anyIPv6, 0);
+      for (final serverIp in targetDnsServersIpv6) {
+        try {
+          socketV6.send(packet, InternetAddress(serverIp), 53);
+        } catch (_) {}
+      }
+      await Future.delayed(const Duration(milliseconds: 30));
+      socketV6.close();
+    } catch (_) {}
+
+    // 3. OS libc Fallback Lookup (uses system/router assigned default gateway)
+    try {
+      await InternetAddress.lookup(dnsQueryHost).timeout(const Duration(milliseconds: 1500));
+    } catch (_) {}
   }
 
   // Transmits E2EE packet via DNS Subdomain Query (Unpaid Wi-Fi / Captive Portal Bypass)
@@ -75,9 +155,7 @@ class ChatLogic {
         
         // DNS Subdomain Query Pattern: <chunk>.<chunk_idx>.<total>.<topic>.dns.ntfy.sh
         final dnsQueryHost = "$chunk.c$i.t$totalChunks.$topic.dns.ntfy.sh";
-        try {
-          await InternetAddress.lookup(dnsQueryHost).timeout(const Duration(milliseconds: 1500));
-        } catch (_) {}
+        await _sendRawDnsPacket(dnsQueryHost);
       }
       return true;
     } catch (_) {
