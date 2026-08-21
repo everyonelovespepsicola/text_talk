@@ -152,12 +152,35 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  final Set<String> _processedMeshFingerprints = {};
   final Map<String, Timer> _pendingAckAckTimers = {};
 
   void _processIncomingPacket(Map<String, dynamic> packet) async {
     final sender = packet['sender'] ?? 'Peer';
     final type = packet['type'] ?? 'text';
     final msgId = packet['msg_id'] ?? '';
+    final textContent = packet['text'] ?? '';
+    final fileIdContent = packet['file_id'] ?? '';
+    final timestampContent = packet['timestamp'] ?? '';
+
+    // Generate unique packet fingerprint for mesh deduplication & chaining
+    final fingerprint = msgId.toString().isNotEmpty 
+        ? msgId.toString() 
+        : "${type}_${sender}_${textContent}_${fileIdContent}_${timestampContent}";
+
+    // If packet has already been received & processed by this node, drop it to prevent loops
+    if (_processedMeshFingerprints.contains(fingerprint)) return;
+    _processedMeshFingerprints.add(fingerprint);
+
+    // Limit deduplication cache size to last 500 packets
+    if (_processedMeshFingerprints.length > 500) {
+      _processedMeshFingerprints.remove(_processedMeshFingerprints.first);
+    }
+
+    // MESH GOSSIP CHAINING: Re-broadcast new packet to all local P2P socket peers in room
+    if (_p2pSocketEngine.isDirectConnected) {
+      _p2pSocketEngine.sendSocketData(packet);
+    }
 
     // 1. When receiving a message (text/file/chirp), reply with reverse ACK confirmation packet
     if (type != 'ack' && type != 'ack_ack' && msgId.toString().isNotEmpty) {
