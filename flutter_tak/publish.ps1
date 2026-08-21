@@ -53,12 +53,13 @@ if (-not (Test-Path "$SCRIPT_DIR\android")) {
 Write-Host "[4/5] Resolving Dart Package Dependencies..." -ForegroundColor Yellow
 flutter pub get
 
-# 5. Compile Native Android APK Package & Windows Desktop EXE
-Write-Host "[5/5] Compiling Android APK & Windows Desktop EXE Packages..." -ForegroundColor Yellow
+# 5. Compile Native Android APK, Windows Desktop EXE & Web HTML Packages
+Write-Host "[5/5] Compiling Android APK, Windows EXE & Web HTML Packages..." -ForegroundColor Yellow
 flutter build apk --debug
 flutter build windows
+flutter build web
 
-# Copy Output APK & Windows EXE Bundle to workspace bin directory
+# Copy Output APK, Windows EXE, and Web HTML Bundles to workspace bin directory
 if (-not (Test-Path $BIN_OUT)) { New-Item -ItemType Directory -Path $BIN_OUT -Force }
 
 $BUILT_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-debug.apk"
@@ -66,6 +67,9 @@ $TARGET_APK = "$BIN_OUT\texttalk-1.0.4-flutter-debug.apk"
 
 $BUILT_EXE_DIR = "$SCRIPT_DIR\build\windows\x64\runner\Release"
 $TARGET_EXE_DIR = "$BIN_OUT\texttalk-windows-release"
+
+$BUILT_WEB_DIR = "$SCRIPT_DIR\build\web"
+$TARGET_WEB_DIR = "$BIN_OUT\texttalk-web-release"
 
 if (Test-Path $BUILT_APK) {
     Copy-Item -Path $BUILT_APK -Destination $TARGET_APK -Force
@@ -76,9 +80,15 @@ if (Test-Path $BUILT_EXE_DIR) {
     Copy-Item -Path "$BUILT_EXE_DIR\*" -Destination $TARGET_EXE_DIR -Recurse -Force
 }
 
+if (Test-Path $BUILT_WEB_DIR) {
+    if (-not (Test-Path $TARGET_WEB_DIR)) { New-Item -ItemType Directory -Path $TARGET_WEB_DIR -Force | Out-Null }
+    Copy-Item -Path "$BUILT_WEB_DIR\*" -Destination $TARGET_WEB_DIR -Recurse -Force
+}
+
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Green
-Write-Host "  [+] Flutter Build Complete!" -ForegroundColor Green
+Write-Host "  [+] Flutter Multi-Platform Build Complete!" -ForegroundColor Green
 Write-Host "      Android APK: $TARGET_APK" -ForegroundColor Yellow
 Write-Host "      Windows EXE: $TARGET_EXE_DIR\text_talk_flutter.exe" -ForegroundColor Yellow
+Write-Host "      Web HTML5:   $TARGET_WEB_DIR\index.html" -ForegroundColor Yellow
 Write-Host "==================================================" -ForegroundColor Green
