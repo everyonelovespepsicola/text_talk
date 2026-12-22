@@ -229,4 +229,5 @@ Write-Host "      Android APK: $TARGET_APK" -ForegroundColor Yellow
 Write-Host "      Windows EXE: $TARGET_EXE_DIR\text_talk_flutter.exe" -ForegroundColor Yellow
 Write-Host "      Web HTML5:   $TARGET_WEB_DIR\index.html" -ForegroundColor Yellow
 Write-Host "      Web Manager: $TARGET_WEB_DIR\run_web_server.bat" -ForegroundColor Green
+Write-Host "      Completed:   $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Green
