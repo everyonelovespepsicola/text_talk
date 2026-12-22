@@ -1,5 +1,8 @@
 # Agent Project Rules & Directives
 
+## Repository Scope (`original/`)
+- **Do Not Work on `original/`:** The `original/` directory is an old project retained only for reference. Do NOT modify, build, test, or otherwise work on files inside `original/` unless explicitly directed by the user.
+
 ## Automatic Git Commits
 - **Every Code Change:** After modifying, creating, or deleting any file in this repository, you MUST stage and commit the changes immediately using `git add .` and `git commit`.
 - **Detailed Summary:** The git commit message MUST include a detailed, descriptive summary of what was added, modified, or fixed.
