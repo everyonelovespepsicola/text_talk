@@ -224,13 +224,13 @@ class RtcP2pEngine {
   }
 
   void _scheduleIceFlush(_RtcPeerSession session) {
-    if (session.pendingOutgoingIce.length >= 4) {
+    if (session.pendingOutgoingIce.length >= 12) {
       session.iceFlushTimer?.cancel();
       session.iceFlushTimer = null;
       unawaited(_flushIceBatch(session));
       return;
     }
-    session.iceFlushTimer ??= Timer(const Duration(milliseconds: 160), () {
+    session.iceFlushTimer ??= Timer(const Duration(milliseconds: 350), () {
       session.iceFlushTimer = null;
       unawaited(_flushIceBatch(session));
     });

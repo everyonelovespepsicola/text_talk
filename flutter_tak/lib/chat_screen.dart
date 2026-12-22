@@ -324,7 +324,8 @@ class ChatScreenState extends State<ChatScreen> {
         type != 'ack_ack' &&
         type != 'file_chunk' &&
         type != 'file_nack' &&
-        msgId.toString().isNotEmpty) {
+        msgId.toString().isNotEmpty &&
+        !msgId.toString().startsWith('join_')) {
       final ackPacket = {
         "type": "ack",
         "sender": widget.handle,
@@ -363,14 +364,16 @@ class ChatScreenState extends State<ChatScreen> {
           }
         });
 
-        // Fire ACK-ACK return packet to confirm 2-way path open
-        final ackAckPacket = {
-          "type": "ack_ack",
-          "sender": widget.handle,
-          "msg_id": ackId,
-          "client_id": _effectiveClientId,
-        };
-        _sendDirectOrCloud(ackAckPacket);
+        // Fire ACK-ACK return packet over direct P2P only to verify 2-way path (avoids doubling ntfy requests).
+        if (_hasAnyDirectP2p) {
+          final ackAckPacket = {
+            "type": "ack_ack",
+            "sender": widget.handle,
+            "msg_id": ackId,
+            "client_id": _effectiveClientId,
+          };
+          _sendDirectAll(ackAckPacket);
+        }
       }
     } else if (type == 'ack_ack') {
       // 3. When receiving ACK-ACK, 2-way pipe is verified! Cancel nested router fallback timer
@@ -643,11 +646,20 @@ class ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
     final ok = sentDirect || sentCloud || !widget.enableNetwork;
     setState(() {
-      myMsg.status = ok ? MessageStatus.sent : MessageStatus.failed;
+      // Do not overwrite double-check delivered status if a fast LAN/WebRTC ACK already arrived.
+      if (myMsg.status != MessageStatus.delivered) {
+        myMsg.status = ok ? MessageStatus.sent : MessageStatus.failed;
+      }
     });
-    if (!ok && ChatLogic.lastCloudSendError != null) {
+    if (!sentCloud && widget.enableNetwork && ChatLogic.lastCloudSendError != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Send failed (${ChatLogic.lastCloudSendError})')),
+        SnackBar(
+          content: Text(
+            sentDirect
+                ? 'Cloud relay warning (4G peers may miss): ${ChatLogic.lastCloudSendError}'
+                : 'Send failed (${ChatLogic.lastCloudSendError})',
+          ),
+        ),
       );
     }
   }

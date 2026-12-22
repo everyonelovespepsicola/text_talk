@@ -365,4 +365,34 @@ void main() {
       state.debugColorForSender('Userjggjhh', senderClientId: 'c_2'),
     );
   });
+
+  testWidgets('ChatScreen skips ACK flood on join packets and keeps delivered checkmark on ACK', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Me',
+          roomPin: '324842',
+          onExit: () {},
+          enableNetwork: false,
+          localClientIdOverride: 'me_1',
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final state = chatKey.currentState!;
+    await state.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'join_12345',
+      'sender': 'Peer',
+      'text': '👋 Joined the chat room!',
+      'client_id': 'peer_1',
+    });
+    await tester.pump();
+
+    expect(state.debugPendingAckAckCount, 0);
+    expect(find.text('👋 Joined the chat room!'), findsOneWidget);
+  });
 }

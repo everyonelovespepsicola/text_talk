@@ -14,6 +14,12 @@ enum NetworkEnvironment {
   localWifi,
 }
 
+enum _RelayPostStatus {
+  ok,
+  rateLimited,
+  unreachable,
+}
+
 /// Optional in-memory relay bus used by internal test harnesses and unit tests.
 class InMemoryRelayBus {
   final Map<String, List<Map<String, dynamic>>> _topics = {};
@@ -481,7 +487,7 @@ class ChatLogic {
 
   static String? lastCloudSendError;
 
-  static Future<bool> _postToSingleRelay(
+  static Future<_RelayPostStatus> _postToSingleRelay(
     String baseUrl,
     String topic,
     String encryptedPayload, {
@@ -499,7 +505,7 @@ class ChatLogic {
       ).timeout(Duration(seconds: timeoutSeconds));
       if (response.statusCode == 200 || response.statusCode == 201) {
         lastCloudSendError = null;
-        return true;
+        return _RelayPostStatus.ok;
       }
       lastCloudSendError = 'HTTP ${response.statusCode} from $baseUrl';
       if (response.statusCode == 429) {
@@ -516,14 +522,17 @@ class ChatLogic {
         ).timeout(Duration(seconds: timeoutSeconds + 2));
         if (retryRes.statusCode == 200 || retryRes.statusCode == 201) {
           lastCloudSendError = null;
-          return true;
+          return _RelayPostStatus.ok;
         }
-        lastCloudSendError = 'HTTP ${retryRes.statusCode} (rate-limited) from $baseUrl';
+        if (retryRes.statusCode == 429) {
+          lastCloudSendError = 'HTTP 429 rate-limited on $baseUrl (switch relay in Settings)';
+          return _RelayPostStatus.rateLimited;
+        }
       }
     } catch (e) {
       lastCloudSendError = '$baseUrl: ${e.runtimeType}';
     }
-    return false;
+    return _RelayPostStatus.unreachable;
   }
 
   /// Transmits an E2EE encrypted packet to cloud relays with consistent failover.
@@ -541,8 +550,13 @@ class ChatLogic {
       }
 
       for (final baseUrl in buildRelayFailoverUrls(relayUrl)) {
-        if (await _postToSingleRelay(baseUrl, topic, encryptedPayload)) {
+        final status = await _postToSingleRelay(baseUrl, topic, encryptedPayload);
+        if (status == _RelayPostStatus.ok) {
           return true;
+        }
+        // Do not split-brain onto another relay when the active relay is merely rate-limiting (429).
+        if (status == _RelayPostStatus.rateLimited) {
+          return false;
         }
       }
 
@@ -770,7 +784,10 @@ class ChatLogic {
 
             if (response.statusCode == 200 && !cancelled) {
               relayResponded = true;
-              final stream = response.stream.transform(utf8.decoder).transform(const LineSplitter());
+              final stream = response.stream
+                  .transform(utf8.decoder)
+                  .transform(const LineSplitter())
+                  .timeout(const Duration(seconds: 75));
               await for (final line in stream) {
                 if (cancelled || controller.isClosed) break;
                 final packet = await _decodeRelayLine(
@@ -949,14 +966,14 @@ class ChatLogic {
             if (retryDelaysMs[attempt] > 0) {
               await Future.delayed(Duration(milliseconds: retryDelaysMs[attempt]));
             }
-            sentCloud = await _postToSingleRelay(pinnedRelay, topic, encryptedPayload);
+            sentCloud = (await _postToSingleRelay(pinnedRelay, topic, encryptedPayload)) == _RelayPostStatus.ok;
             if (sentCloud) break;
           }
 
           // Only if chunk 0 failed completely on the primary relay, switch pinnedRelay once.
           if (!sentCloud && i == 0) {
             for (final candidate in buildRelayFailoverUrls(relayUrl).skip(1)) {
-              sentCloud = await _postToSingleRelay(candidate, topic, encryptedPayload);
+              sentCloud = (await _postToSingleRelay(candidate, topic, encryptedPayload)) == _RelayPostStatus.ok;
               if (sentCloud) {
                 pinnedRelay = candidate;
                 break;
