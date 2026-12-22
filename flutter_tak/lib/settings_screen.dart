@@ -25,7 +25,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _pingStatus = "Click Ping to test relay";
   String _selectedPreset = "Public Relay (ntfy.sh)";
 
-  bool _enableWalkie = true;
   String _selectedCityTheme = "Tokyo Midnight";
 
   String _activeRelayUrl = ChatLogic.defaultRelay;
@@ -47,12 +46,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadFeatureToggles() async {
-    final toggles = await ChatLogic.loadFeatureToggles();
     final activeRelay = await ChatLogic.loadActiveRelay();
     final themeCity = await ChatLogic.loadThemeCity();
     if (!mounted) return;
     setState(() {
-      _enableWalkie = toggles['enable_walkie'] ?? true;
       _selectedCityTheme = themeCity;
       _activeRelayName = activeRelay['name'] ?? "Public Relay (ntfy.sh)";
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
@@ -86,13 +83,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('📡 Network Mode Forced: $val')),
     );
-  }
-
-  Future<void> _toggleWalkie(bool? val) async {
-    final newVal = val ?? true;
-    setState(() => _enableWalkie = newVal);
-    await ChatLogic.saveFeatureToggle(ChatLogic.keyEnableWalkie, newVal);
-    widget.onSettingsChanged?.call();
   }
 
   Future<void> _onThemeCitySelected(String? city) async {
@@ -487,19 +477,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(color: Color(0xFFFFB74D), fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                     const SizedBox(height: 8),
-                    Material(
-                      color: Colors.transparent,
-                      child: CheckboxListTile(
-                        activeColor: const Color(0xFF9C27B0),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Enable Push-To-Talk Walkie-Talkie CHIRP', style: TextStyle(color: Colors.white, fontSize: 14)),
-                        subtitle: const Text('Shows Walkie-Talkie voice recording button on Chat screen', style: TextStyle(color: Color(0xFF8090A0), fontSize: 11)),
-                        value: _enableWalkie,
-                        onChanged: _toggleWalkie,
-                      ),
-                    ),
-                    const Divider(color: Color(0xFF202636)),
-                    const SizedBox(height: 6),
                     const Text(
                       'Active App Theme Palette:',
                       style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),

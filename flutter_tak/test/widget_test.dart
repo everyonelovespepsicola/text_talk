@@ -33,9 +33,10 @@ void main() {
     await tester.pump();
 
     expect(
-      find.text('Connected to Room 324842! E2EE Active. Press CHIRP for alert.'),
+      find.text('Connected to Room 324842! E2EE Active.'),
       findsOneWidget,
     );
+    expect(find.text('CHIRP'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -111,6 +112,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
     await tester.pump();
     expect(find.textContaining('DNS Stealth'), findsNothing);
+    expect(find.textContaining('CHIRP'), findsNothing);
   });
 
   testWidgets('ChatScreen receives all file chunks without duplicate drop and renders tap-to-open hint', (WidgetTester tester) async {

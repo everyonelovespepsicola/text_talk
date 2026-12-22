@@ -13,7 +13,6 @@ class ChatMessage {
   final String sender;
   String text;
   final bool isMe;
-  final bool isChirp;
   final bool isFile;
   final String? fileName;
   String? filePath;
@@ -25,7 +24,6 @@ class ChatMessage {
     required this.sender,
     required this.text,
     required this.isMe,
-    this.isChirp = false,
     this.isFile = false,
     this.fileName,
     this.filePath,
@@ -77,7 +75,6 @@ class ChatScreenState extends State<ChatScreen> {
   final Map<String, int> _incomingFileTotals = {};
   final Map<String, ChatMessage> _incomingMsgMap = {};
 
-  bool _enableWalkie = true;
   bool _showEmojiBar = false;
 
   final List<String> _quickEmojis = ['👍', '🔥', '🔒', '🚀', '💬', '⚡', '🎧', '🔊', '❤️', '😊'];
@@ -87,7 +84,6 @@ class ChatScreenState extends State<ChatScreen> {
     super.initState();
     _ownsSocketEngine = widget.socketEngineOverride == null;
     _p2pSocketEngine = widget.socketEngineOverride ?? P2pSocketEngine();
-    _loadFeatureToggles();
     if (widget.enableNetwork) {
       _initSocketEngine();
     }
@@ -132,19 +128,11 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _loadFeatureToggles() async {
-    final toggles = await ChatLogic.loadFeatureToggles();
-    if (!mounted) return;
-    setState(() {
-      _enableWalkie = toggles['enable_walkie'] ?? true;
-    });
-  }
-
   void _startSession() {
     _messages.add(
       ChatMessage(
         sender: "System",
-        text: "Connected to Room ${widget.roomPin}! E2EE Active. Press CHIRP for alert.",
+        text: "Connected to Room ${widget.roomPin}! E2EE Active.",
         isMe: false,
       ),
     );
@@ -208,7 +196,7 @@ class ChatScreenState extends State<ChatScreen> {
       _p2pSocketEngine.sendSocketData(packet);
     }
 
-    // 1. When receiving a non-chunk message (text/file/chirp), reply with reverse ACK confirmation packet
+    // 1. When receiving a non-chunk message (text/file), reply with reverse ACK confirmation packet
     if (type != 'ack' && type != 'ack_ack' && type != 'file_chunk' && msgId.toString().isNotEmpty) {
       final ackPacket = {
         "type": "ack",
@@ -409,16 +397,6 @@ class ChatScreenState extends State<ChatScreen> {
           ),
         );
       }
-    } else if (type == 'chirp') {
-      _addMessage(
-        ChatMessage(
-          sender: sender,
-          text: ">>> [AUDIO CHIRP ALERT RECEIVED!] <<<",
-          isMe: false,
-          isChirp: true,
-        ),
-      );
-      ChatLogic.triggerHapticChirp();
     }
   }
 
@@ -492,31 +470,6 @@ class ChatScreenState extends State<ChatScreen> {
       setState(() {
         myMsg.status = MessageStatus.sent;
       });
-    }
-  }
-
-  void _sendChirp() async {
-    _addMessage(
-      ChatMessage(
-        sender: widget.handle,
-        text: "[You sent a CHIRP sound alert!]",
-        isMe: true,
-        isChirp: true,
-      ),
-    );
-
-    final packet = {
-      "type": "chirp",
-      "sender": widget.handle,
-    };
-
-    bool sentDirect = false;
-    if (_p2pSocketEngine.isDirectConnected) {
-      sentDirect = await _p2pSocketEngine.sendSocketData(packet);
-    }
-
-    if (!sentDirect) {
-      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
     }
   }
 
@@ -666,9 +619,8 @@ class ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  Color _getSenderBubbleColor(String sender, bool isMe, bool isChirp) {
+  Color _getSenderBubbleColor(String sender, bool isMe) {
     if (isMe) return const Color(0xFF1E6091);
-    if (isChirp) return const Color(0xFF8B268B);
     
     final palette = [
       const Color(0xFF1B5E20), // Emerald
@@ -734,7 +686,7 @@ class ChatScreenState extends State<ChatScreen> {
                 itemCount: _messages.length,
                 itemBuilder: (ctx, idx) {
                   final msg = _messages[idx];
-                  final bubbleColor = _getSenderBubbleColor(msg.sender, msg.isMe, msg.isChirp);
+                  final bubbleColor = _getSenderBubbleColor(msg.sender, msg.isMe);
                   final canOpenFile = msg.isFile && (msg.filePath?.isNotEmpty ?? false);
 
                   return Align(
@@ -882,28 +834,6 @@ class ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  if (_enableWalkie)
-                    GestureDetector(
-                      onLongPressStart: (_) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('🎙️ Walkie-Talkie Recording Voice Note...')),
-                        );
-                      },
-                      onLongPressEnd: (_) {
-                        _sendChirp();
-                      },
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF9C27B0),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                        ),
-                        onPressed: _sendChirp,
-                        child: const Text('CHIRP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
-                      ),
-                    ),
                   const SizedBox(width: 4),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(

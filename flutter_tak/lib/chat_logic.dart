@@ -6,8 +6,6 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:vibration/vibration.dart';
-import 'package:audioplayers/audioplayers.dart';
 import 'platform_io.dart';
 
 enum NetworkEnvironment {
@@ -66,7 +64,6 @@ class ChatLogic {
   static const String keyPin = "room_pin";
   static const String keyRecentPeers = "recent_peers";
   static const String keyEnableQr = "enable_qr_scanner";
-  static const String keyEnableWalkie = "enable_walkie_talkie";
   static const String keySelectedCityTheme = "selected_city_theme";
   static const String keyActiveRelayName = "active_relay_name";
   static const String keyActiveRelayUrl = "active_relay_url";
@@ -93,7 +90,6 @@ class ChatLogic {
     bits: 256,
   );
   static final Map<String, SecretKey> _derivedKeyCache = {};
-  static AudioPlayer? _sharedAudioPlayer;
 
   static final String myClientId = "c_${DateTime.now().microsecondsSinceEpoch}";
 
@@ -679,27 +675,6 @@ class ChatLogic {
     }
   }
 
-  /// Triggers haptic vibration and audio chirp using a single reusable AudioPlayer.
-  static Future<void> triggerHapticChirp() async {
-    if (kIsWeb) return;
-    try {
-      if (await Vibration.hasVibrator()) {
-        Vibration.vibrate(pattern: [0, 100, 50, 100]);
-      }
-      _sharedAudioPlayer ??= AudioPlayer();
-      await _sharedAudioPlayer!.stop();
-      await _sharedAudioPlayer!.play(AssetSource('chirp.mp3'));
-    } catch (_) {}
-  }
-
-  /// Disposes cached audio resources.
-  static Future<void> disposeResources() async {
-    try {
-      await _sharedAudioPlayer?.dispose();
-      _sharedAudioPlayer = null;
-    } catch (_) {}
-  }
-
   static Future<Map<String, String>> loadUserConfig() async {
     final prefs = await SharedPreferences.getInstance();
     final handle = prefs.getString(keyHandle) ?? "User";
@@ -711,26 +686,6 @@ class ChatLogic {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(keyHandle, handle);
     await prefs.setString(keyPin, pin);
-  }
-
-  static Future<Map<String, bool>> loadFeatureToggles() async {
-    final prefs = await SharedPreferences.getInstance();
-    final walkie = prefs.getBool(keyEnableWalkie) ?? true;
-    return {
-      "enable_walkie": walkie,
-    };
-  }
-
-  static Future<void> saveFeatureToggles({
-    required bool enableWalkie,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(keyEnableWalkie, enableWalkie);
-  }
-
-  static Future<void> saveFeatureToggle(String key, bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(key, value);
   }
 
   static Future<List<Map<String, String>>> loadRecentPeers() async {
