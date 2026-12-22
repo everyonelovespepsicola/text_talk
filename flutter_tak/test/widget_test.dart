@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:text_talk_flutter/main.dart';
 import 'package:text_talk_flutter/chat_logic.dart';
@@ -394,5 +395,66 @@ void main() {
 
     expect(state.debugPendingAckAckCount, 0);
     expect(find.text('👋 Joined the chat room!'), findsOneWidget);
+  });
+
+  test('ChatLogic.normalizeHistorySince parses all, h, m, s and defaults to all', () {
+    expect(ChatLogic.defaultHistorySince, 'all');
+    expect(ChatLogic.normalizeHistorySince(''), 'all');
+    expect(ChatLogic.normalizeHistorySince('unlimited'), 'all');
+    expect(ChatLogic.normalizeHistorySince('12H'), '12h');
+    expect(ChatLogic.normalizeHistorySince(' 5m '), '5m');
+    expect(ChatLogic.normalizeHistorySince('5s'), '5s');
+    expect(ChatLogic.normalizeHistorySince('invalid'), 'all');
+  });
+
+  testWidgets('SettingsScreen exposes Cloud Chat History with H/M/S note and preset chips', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cloud Chat History on Join:'), findsOneWidget);
+    expect(find.textContaining('h = hours'), findsOneWidget);
+    expect(find.text('all (Unlimited)'), findsOneWidget);
+    expect(find.text('12h'), findsOneWidget);
+    expect(find.text('5m'), findsOneWidget);
+    expect(find.text('5s'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('5m'));
+    await tester.tap(find.text('5m'));
+    await tester.pump();
+    final saved = await tester.runAsync(() => ChatLogic.loadHistorySince());
+    expect(saved, '5m');
+  });
+
+  testWidgets('ChatScreen displays stale replayed history without starting ACK timers', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Me',
+          roomPin: '324842',
+          onExit: () {},
+          enableNetwork: false,
+          localClientIdOverride: 'me_1',
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final oneHourAgo = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 3600;
+    final state = chatKey.currentState!;
+    await state.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'old_msg_1',
+      'sender': 'OldPeer',
+      'text': 'from 1 hour ago',
+      'client_id': 'old_peer_1',
+      '_relay_time': oneHourAgo,
+    });
+    await tester.pump();
+
+    expect(find.text('from 1 hour ago'), findsOneWidget);
+    expect(state.debugPendingAckAckCount, 0);
   });
 }

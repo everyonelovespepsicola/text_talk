@@ -264,7 +264,10 @@ class ChatScreenState extends State<ChatScreen> {
       localClientId: widget.localClientIdOverride,
     ).listen((packet) {
       final cid = (packet['client_id'] ?? '').toString();
-      if (cid.isNotEmpty && cid != _effectiveClientId) {
+      final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
+      final isRecent = relayTime == null ||
+          ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 45;
+      if (isRecent && cid.isNotEmpty && cid != _effectiveClientId) {
         _cloudPeerClientIds.add(cid);
       }
       _processIncomingPacket(packet);
@@ -285,13 +288,19 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    if (senderClientId.isNotEmpty &&
+    final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
+    final isRecent = relayTime == null ||
+        ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 45;
+
+    if (isRecent &&
+        senderClientId.isNotEmpty &&
         senderClientId != _effectiveClientId &&
         !_lanPeerClientIds.contains(senderClientId)) {
       unawaited(_rtcP2pEngine?.onPeerSeen(senderClientId));
     }
 
     if (type.startsWith('rtc_')) {
+      if (!isRecent) return;
       await _rtcP2pEngine?.handleSignalPacket(packet);
       return;
     }
@@ -321,8 +330,9 @@ class ChatScreenState extends State<ChatScreen> {
       _p2pSocketEngine.sendSocketData(packet);
     }
 
-    // 1. When receiving a non-chunk message (text/file), reply with reverse ACK confirmation packet
-    if (type != 'ack' &&
+    // 1. When receiving a recent non-chunk message (text/file), reply with reverse ACK confirmation packet
+    if (isRecent &&
+        type != 'ack' &&
         type != 'ack_ack' &&
         type != 'file_chunk' &&
         type != 'file_nack' &&

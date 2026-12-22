@@ -22,6 +22,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _hostController = TextEditingController();
   final TextEditingController _portController = TextEditingController(text: "21116");
   final TextEditingController _pubkeyController = TextEditingController();
+  final TextEditingController _historySinceController = TextEditingController(text: ChatLogic.defaultHistorySince);
   String _pingStatus = "Click Ping to test relay";
   String _selectedPreset = ChatLogic.defaultRelayName;
 
@@ -42,15 +43,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _hostController.dispose();
     _portController.dispose();
     _pubkeyController.dispose();
+    _historySinceController.dispose();
     super.dispose();
   }
 
   Future<void> _loadFeatureToggles() async {
     final activeRelay = await ChatLogic.loadActiveRelay();
     final themeCity = await ChatLogic.loadThemeCity();
+    final historySince = await ChatLogic.loadHistorySince();
     if (!mounted) return;
     setState(() {
       _selectedCityTheme = themeCity;
+      _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
       if (_pubkeyController.text.isEmpty && activeRelay['public_key'] != null) {
@@ -82,6 +86,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.onSettingsChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('📡 Network Mode Forced: $val')),
+    );
+  }
+
+  Future<void> _saveHistorySince([String? preset]) async {
+    final raw = preset ?? _historySinceController.text;
+    final normalized = ChatLogic.normalizeHistorySince(raw);
+    setState(() {
+      _historySinceController.text = normalized;
+    });
+    await ChatLogic.saveHistorySince(normalized);
+    if (!mounted) return;
+    widget.onSettingsChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          normalized == 'all'
+              ? '🕒 Cloud history set to Unlimited (all)'
+              : '🕒 Cloud history set to: $normalized',
+        ),
+      ),
     );
   }
 
@@ -476,7 +500,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'FEATURE VISIBILITY & PRIVACY CONTROLS',
                       style: TextStyle(color: Color(0xFFFFB74D), fontWeight: FontWeight.bold, fontSize: 12),
                     ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Cloud Chat History on Join:',
+                      style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Use "all" (unlimited) or a number + h / m / s:\n'
+                      '• h = hours (e.g. 12h)   • m = minutes (e.g. 5m)   • s = seconds (e.g. 5s)',
+                      style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                    ),
                     const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final opt in const ['all', '12h', '5m', '5s'])
+                          ChoiceChip(
+                            label: Text(
+                              opt == 'all' ? 'all (Unlimited)' : opt,
+                              style: const TextStyle(color: Colors.white, fontSize: 11),
+                            ),
+                            selected: _historySinceController.text.trim().toLowerCase() == opt,
+                            selectedColor: const Color(0xFF1E6091),
+                            backgroundColor: const Color(0xFF0D0F16),
+                            onSelected: (_) => _saveHistorySince(opt),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _historySinceController,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                            onSubmitted: (_) => _saveHistorySince(),
+                            decoration: InputDecoration(
+                              hintText: 'all, 12h, 5m, or 5s',
+                              hintStyle: const TextStyle(color: Color(0xFF506070)),
+                              filled: true,
+                              fillColor: const Color(0xFF0D0F16),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2196F3),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          ),
+                          onPressed: () => _saveHistorySince(),
+                          child: const Text('Save', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    const Divider(color: Color(0xFF202636), height: 22),
                     const Text(
                       'Active App Theme Palette:',
                       style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),

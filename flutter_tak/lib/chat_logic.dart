@@ -119,9 +119,11 @@ class ChatLogic {
   static const String keyActiveRelayName = "active_relay_name";
   static const String keyActiveRelayUrl = "active_relay_url";
   static const String keyActivePublicKey = "active_public_key";
+  static const String keyHistorySince = "cloud_history_since";
   static const String defaultRelay = "https://ntfy.envs.net";
   static const String defaultRelayName = "Public Relay Envs (ntfy.envs.net)";
   static const String defaultPublicKey = "";
+  static const String defaultHistorySince = "all";
   static const int _maxSeenIds = 500;
 
   static NetworkEnvironment activeEnvironment = NetworkEnvironment.cloudHttp;
@@ -278,6 +280,35 @@ class ChatLogic {
     if (pubKey != null && pubKey.isNotEmpty) {
       await prefs.setString(keyActivePublicKey, pubKey);
     }
+  }
+
+  /// Normalizes a cloud history `since` string: `"all"` (unlimited) or `<N><h|m|s>` (e.g. `12h`, `5m`, `5s`).
+  static String normalizeHistorySince(String raw) {
+    final clean = raw.trim().toLowerCase();
+    if (clean.isEmpty || clean == 'all' || clean == 'unlimited') {
+      return defaultHistorySince;
+    }
+    if (clean == 'none') return 'none';
+    final match = RegExp(r'^(\d+)([hms])$').firstMatch(clean);
+    if (match != null) {
+      final numVal = int.tryParse(match.group(1)!) ?? 0;
+      if (numVal > 0) {
+        return '$numVal${match.group(2)!}';
+      }
+    }
+    return defaultHistorySince;
+  }
+
+  static Future<String> loadHistorySince() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(keyHistorySince);
+    if (saved == null) return defaultHistorySince;
+    return normalizeHistorySince(saved);
+  }
+
+  static Future<void> saveHistorySince(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(keyHistorySince, normalizeHistorySince(value));
   }
 
   static Future<SecretKey> _deriveRoomKey(String pin) async {
@@ -719,6 +750,9 @@ class ChatLogic {
         }
 
         if (packet != null) {
+          if (eventJson['time'] is int) {
+            packet['_relay_time'] = eventJson['time'];
+          }
           final packetClientId = (packet['client_id'] ?? '').toString();
           final sender = (packet['sender'] ?? 'Peer').toString();
           final effectiveClientId = localClientId ?? myClientId;
@@ -739,6 +773,7 @@ class ChatLogic {
     String pin,
     String myUserHandle, {
     String? localClientId,
+    String? sinceOverride,
   }) {
     final topic = getTopicHash(pin);
     final seenIds = <String>{};
@@ -781,11 +816,26 @@ class ChatLogic {
           return;
         }
 
+        final configuredSince = normalizeHistorySince(sinceOverride ?? await loadHistorySince());
+        if (cancelled || controller.isClosed) return;
+
         final primaryRelay = buildRelayFailoverUrls(relayUrl).first;
         final endpoint = _topicEndpoint(primaryRelay, topic);
+        final int sessionStartUnix = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 5;
         DateTime lastStreamActivityAt = DateTime.fromMillisecondsSinceEpoch(0);
         bool streamOpen = false;
         bool pollInFlight = false;
+        bool initialHistoryRequested = false;
+
+        String reconnectSinceParam() {
+          if (!initialHistoryRequested) {
+            initialHistoryRequested = true;
+            return configuredSince;
+          }
+          final twoMinAgo = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 120;
+          final floorUnix = sessionStartUnix > twoMinAgo ? sessionStartUnix : twoMinAgo;
+          return '$floorUnix';
+        }
 
         Future<void> runCatchUpPoll() async {
           if (cancelled || controller.isClosed || pollInFlight) return;
@@ -793,7 +843,8 @@ class ChatLogic {
           if (streamOpen && DateTime.now().difference(lastStreamActivityAt).inSeconds < 50) return;
           pollInFlight = true;
           try {
-            final pollUrl = "$endpoint/json?poll=1&since=2m";
+            final sinceParam = reconnectSinceParam();
+            final pollUrl = "$endpoint/json?poll=1&since=$sinceParam";
             final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 6));
             if (res.statusCode == 200 && !cancelled) {
               for (final line in res.body.split('\n')) {
@@ -825,7 +876,8 @@ class ChatLogic {
           final client = http.Client();
           activeHttpClient = client;
           try {
-            final streamUrl = "$endpoint/json?since=10m";
+            final sinceParam = reconnectSinceParam();
+            final streamUrl = "$endpoint/json?since=$sinceParam";
             final request = http.Request('GET', Uri.parse(streamUrl));
             final response = await client.send(request).timeout(const Duration(seconds: 10));
 
