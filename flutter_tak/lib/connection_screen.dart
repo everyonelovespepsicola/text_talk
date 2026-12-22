@@ -16,7 +16,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   List<Map<String, String>> _recentPeers = [];
   String _currentSessionPin = "198091";
 
-  String _activeRelayName = "ntfy.sh";
+  String _activeRelayName = ChatLogic.defaultRelayName;
 
   @override
   void initState() {
@@ -46,7 +46,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     if (mounted) {
       setState(() {
         _recentPeers = peers;
-        _activeRelayName = activeRelay['name'] ?? "ntfy.sh";
+        _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
         if (savedConfig['room_pin'] != null && savedConfig['room_pin']!.isNotEmpty) {
           _currentSessionPin = savedConfig['room_pin']!;
         }

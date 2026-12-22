@@ -23,12 +23,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _portController = TextEditingController(text: "21116");
   final TextEditingController _pubkeyController = TextEditingController();
   String _pingStatus = "Click Ping to test relay";
-  String _selectedPreset = "Public Relay (ntfy.sh)";
+  String _selectedPreset = ChatLogic.defaultRelayName;
 
   String _selectedCityTheme = "Tokyo Midnight";
 
   String _activeRelayUrl = ChatLogic.defaultRelay;
-  String _activeRelayName = "Public Relay (ntfy.sh)";
+  String _activeRelayName = ChatLogic.defaultRelayName;
   String _selectedNetworkMode = "Auto"; // Options: Auto, HTTP, DNS, Local Wi-Fi
 
   @override
@@ -51,7 +51,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     setState(() {
       _selectedCityTheme = themeCity;
-      _activeRelayName = activeRelay['name'] ?? "Public Relay (ntfy.sh)";
+      _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
       if (_pubkeyController.text.isEmpty && activeRelay['public_key'] != null) {
         _pubkeyController.text = activeRelay['public_key']!;
@@ -358,10 +358,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Builder(
                       builder: (context) {
                         final presetOptions = [
+                          "Public Relay Envs (ntfy.envs.net)",
                           "Public Relay (ntfy.sh)",
                           "Public Relay Europe (ntfy.de)",
                           "Public Relay Community (ntfy.tchncs.de)",
-                          "Public Relay Envs (ntfy.envs.net)",
                           "Custom Private Server...",
                         ];
                         if (!presetOptions.contains(_selectedPreset)) {

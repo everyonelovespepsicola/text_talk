@@ -119,7 +119,8 @@ class ChatLogic {
   static const String keyActiveRelayName = "active_relay_name";
   static const String keyActiveRelayUrl = "active_relay_url";
   static const String keyActivePublicKey = "active_public_key";
-  static const String defaultRelay = "https://ntfy.sh";
+  static const String defaultRelay = "https://ntfy.envs.net";
+  static const String defaultRelayName = "Public Relay Envs (ntfy.envs.net)";
   static const String defaultPublicKey = "";
   static const int _maxSeenIds = 500;
 
@@ -264,7 +265,7 @@ class ChatLogic {
 
   static Future<Map<String, String>> loadActiveRelay() async {
     final prefs = await SharedPreferences.getInstance();
-    final name = prefs.getString(keyActiveRelayName) ?? "Public Relay (ntfy.sh)";
+    final name = prefs.getString(keyActiveRelayName) ?? defaultRelayName;
     final url = prefs.getString(keyActiveRelayUrl) ?? defaultRelay;
     final pubKey = prefs.getString(keyActivePublicKey) ?? defaultPublicKey;
     return {"name": name, "url": url, "public_key": pubKey};

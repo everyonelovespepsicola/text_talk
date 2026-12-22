@@ -285,7 +285,9 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    if (senderClientId.isNotEmpty && senderClientId != _effectiveClientId) {
+    if (senderClientId.isNotEmpty &&
+        senderClientId != _effectiveClientId &&
+        !_lanPeerClientIds.contains(senderClientId)) {
       unawaited(_rtcP2pEngine?.onPeerSeen(senderClientId));
     }
 
@@ -418,7 +420,7 @@ class ChatScreenState extends State<ChatScreen> {
           _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
         }
       }
-      if (senderClientId.isNotEmpty) {
+      if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
         unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
       }
 
@@ -442,7 +444,7 @@ class ChatScreenState extends State<ChatScreen> {
           _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
         }
       }
-      if (senderClientId.isNotEmpty) {
+      if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
         unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
       }
     } else if (type == 'file_nack') {
@@ -716,7 +718,11 @@ class ChatScreenState extends State<ChatScreen> {
             });
           }
           await _sendDirectOrCloud(offerPacket, alwaysIncludeCloud: true);
-          unawaited(_rtcP2pEngine?.ensureConnections());
+          for (final peerId in _cloudPeerClientIds) {
+            if (!_lanPeerClientIds.contains(peerId)) {
+              unawaited(_rtcP2pEngine?.ensureConnections(peerId));
+            }
+          }
 
           // Give peers up to 3.0s to establish LAN TCP or WebRTC UDP hole-punch.
           for (int i = 0; i < 30; i++) {
