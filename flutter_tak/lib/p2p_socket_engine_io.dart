@@ -268,8 +268,15 @@ class P2pSocketEngine {
 
   void _startBeaconBroadcaster() {
     _beaconTimer?.cancel();
-    _beaconTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) {
+    int tickCount = 0;
+    _beaconTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
       if (_disposed || _activeRoomPin.isEmpty || _udpSocket == null) return;
+      tickCount++;
+      // Periodically refresh local IPv4 so 4G <-> Wi-Fi handoffs pick up the new LAN IP automatically.
+      if (_myLocalIp == null || tickCount % 5 == 1) {
+        _myLocalIp = await _getLocalIpAddress();
+      }
+      if (_disposed) return;
       try {
         final beaconPayload = "TEXTTALK_BEACON:$_activeRoomPin:$_myHandle:${_myLocalIp ?? ''}:$_boundTcpPort";
         final bytes = utf8.encode(beaconPayload);

@@ -138,10 +138,12 @@ class ChatScreenState extends State<ChatScreen> {
 
   String get _effectiveClientId => widget.localClientIdOverride ?? ChatLogic.myClientId;
 
-  Set<String> get _activeLanPeerIds =>
-      _p2pSocketEngine.connectedLanClientIds.isNotEmpty
-          ? _p2pSocketEngine.connectedLanClientIds
-          : _lanPeerClientIds;
+  Set<String> get _activeLanPeerIds {
+    if (!_p2pSocketEngine.isDirectConnected) return const <String>{};
+    return _p2pSocketEngine.connectedLanClientIds.isNotEmpty
+        ? _p2pSocketEngine.connectedLanClientIds
+        : _lanPeerClientIds;
+  }
 
   /// Deterministic LAN leader election: smallest client_id among connected LAN peers + self.
   bool get _isLanGateway {
@@ -225,6 +227,23 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   void _onLanTopologyChanged() {
+    if (!_p2pSocketEngine.isDirectConnected) {
+      // Preserve former LAN peers as cloud-reachable candidates on 4G handoff before clearing LAN state.
+      _cloudPeerClientIds.addAll(_lanPeerClientIds);
+      _lanPeerClientIds.clear();
+      _gatewayRemotePeerIds.clear();
+      _gatewayRtcPeerIds.clear();
+    } else if (_p2pSocketEngine.connectedLanClientIds.isNotEmpty) {
+      final prevLan = Set<String>.from(_lanPeerClientIds);
+      final currentLan = _p2pSocketEngine.connectedLanClientIds;
+      for (final droppedId in prevLan.difference(currentLan)) {
+        _cloudPeerClientIds.add(droppedId);
+      }
+      _lanPeerClientIds
+        ..clear()
+        ..addAll(currentLan);
+    }
+
     final lanIds = _activeLanPeerIds;
     final nowGateway = _isLanGateway;
 
@@ -241,7 +260,7 @@ class ChatScreenState extends State<ChatScreen> {
           unawaited(_rtcP2pEngine!.closePeer(lanId));
         }
       }
-      // If we just became leader after failover, initiate WebRTC to known remote peers.
+      // If we just became leader (failover or Wi-Fi -> 4G handoff), dial WebRTC to remote peers.
       if (!_wasLanGateway) {
         for (final remoteId in _cloudPeerClientIds) {
           if (!lanIds.contains(remoteId)) {

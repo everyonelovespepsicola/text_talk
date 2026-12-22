@@ -562,6 +562,7 @@ void main() {
     await tester.pump();
 
     expect(followerState.debugIsLanGateway, isTrue);
+    expect(find.textContaining('E2EE CLOUD RELAY'), findsWidgets);
     followerEngine.dispose();
   });
 }
