@@ -278,6 +278,7 @@ void main() {
         fileName: 'bundle.zip',
         fileBytes: raw,
         chunkSize: 16384,
+        clientIdOverride: 'alice_client',
         onProgress: (_, __, ___) {},
         directSender: (pkt) async {
           final frame = ChatLogic.encodeBinaryPacketFrame(pkt);
@@ -293,5 +294,37 @@ void main() {
     expect(find.textContaining('bundle.zip'), findsOneWidget);
     expect(find.textContaining('[Chunk'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ChatScreen drops self-echoed packets with matching client_id', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'PCUser',
+          roomPin: '324842',
+          onExit: () {},
+          enableNetwork: false,
+          localClientIdOverride: 'pc_client_1',
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final state = chatKey.currentState!;
+    final initialCount = state.debugMessages.length;
+
+    await state.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'msg_echo_1',
+      'sender': 'PCUser',
+      'text': 'test 1 pc',
+      'client_id': 'pc_client_1',
+    });
+    await tester.pump();
+
+    expect(state.debugMessages.length, initialCount);
+    expect(find.text('test 1 pc'), findsNothing);
   });
 }

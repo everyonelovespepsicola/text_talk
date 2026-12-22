@@ -77,6 +77,11 @@ class RtcP2pEngine {
 
   bool get isConnected => openChannelCount > 0;
 
+  Set<String> get openPeerIds => _sessions.values
+      .where((s) => s.isChannelOpen)
+      .map((s) => s.peerClientId)
+      .toSet();
+
   List<String> get knownPeerIds => List<String>.unmodifiable(_sessions.keys);
 
   String get connectionStatusText =>

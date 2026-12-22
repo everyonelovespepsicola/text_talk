@@ -463,13 +463,14 @@ class ChatLogic {
 
     if (relayUrl.trim().isNotEmpty) {
       addUnique(relayUrl);
-      if (relayUrl.startsWith("https://")) {
-        addUnique(relayUrl.replaceFirst("https://", "http://"));
-      }
     }
     addUnique("https://ntfy.sh");
     addUnique("https://ntfy.envs.net");
     addUnique("https://ntfy.mstdn.social");
+    addUnique("https://ntfy.de");
+    if (relayUrl.trim().startsWith("https://")) {
+      addUnique(relayUrl.trim().replaceFirst("https://", "http://"));
+    }
     return urls;
   }
 
@@ -478,11 +479,13 @@ class ChatLogic {
     return "$baseRelayUrl/$topic";
   }
 
+  static String? lastCloudSendError;
+
   static Future<bool> _postToSingleRelay(
     String baseUrl,
     String topic,
     String encryptedPayload, {
-    int timeoutSeconds = 3,
+    int timeoutSeconds = 7,
   }) async {
     try {
       final url = Uri.parse(_topicEndpoint(baseUrl, topic));
@@ -494,7 +497,11 @@ class ChatLogic {
         },
         body: encryptedPayload,
       ).timeout(Duration(seconds: timeoutSeconds));
-      if (response.statusCode == 200 || response.statusCode == 201) return true;
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        lastCloudSendError = null;
+        return true;
+      }
+      lastCloudSendError = 'HTTP ${response.statusCode} from $baseUrl';
       if (response.statusCode == 429) {
         final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 2;
         final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
@@ -506,10 +513,16 @@ class ChatLogic {
             'Connection': 'close',
           },
           body: encryptedPayload,
-        ).timeout(Duration(seconds: timeoutSeconds + 1));
-        if (retryRes.statusCode == 200 || retryRes.statusCode == 201) return true;
+        ).timeout(Duration(seconds: timeoutSeconds + 2));
+        if (retryRes.statusCode == 200 || retryRes.statusCode == 201) {
+          lastCloudSendError = null;
+          return true;
+        }
+        lastCloudSendError = 'HTTP ${retryRes.statusCode} (rate-limited) from $baseUrl';
       }
-    } catch (_) {}
+    } catch (e) {
+      lastCloudSendError = '$baseUrl: ${e.runtimeType}';
+    }
     return false;
   }
 

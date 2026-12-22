@@ -83,6 +83,8 @@ class ChatScreenState extends State<ChatScreen> {
   final Map<String, Timer> _chunkStallTimers = {};
   final Map<String, int> _chunkNackAttempts = {};
   final Map<String, Map<int, Map<String, dynamic>>> _recentSentFileChunks = {};
+  final Set<String> _lanPeerClientIds = {};
+  final Set<String> _cloudPeerClientIds = {};
 
   void _cacheSentChunk(String fileId, int idx, Map<String, dynamic> pkt) {
     if (!_recentSentFileChunks.containsKey(fileId) && _recentSentFileChunks.length >= 2) {
@@ -116,32 +118,65 @@ class ChatScreenState extends State<ChatScreen> {
   bool get _hasAnyDirectP2p =>
       _p2pSocketEngine.isDirectConnected || (_rtcP2pEngine?.isConnected ?? false);
 
-  Future<bool> Function(Map<String, dynamic> packet)? _getActiveDirectSender() {
-    if (_p2pSocketEngine.isDirectConnected) {
-      return _p2pSocketEngine.sendSocketData;
-    }
-    if (_rtcP2pEngine?.isConnected ?? false) {
-      return _rtcP2pEngine!.sendPacket;
-    }
-    return null;
+  bool get _hasCloudOnlyPeers {
+    final rtcIds = _rtcP2pEngine?.openPeerIds ?? const <String>{};
+    return _cloudPeerClientIds.any(
+      (id) => !_lanPeerClientIds.contains(id) && !rtcIds.contains(id),
+    );
   }
 
-  Future<bool> _sendDirectOrCloud(Map<String, dynamic> packet) async {
-    final direct = _getActiveDirectSender();
-    if (direct != null) {
-      final ok = await direct(packet);
-      if (ok) return true;
+  Future<bool> _sendDirectAll(Map<String, dynamic> packet) async {
+    final outbound = Map<String, dynamic>.from(packet);
+    outbound.putIfAbsent('client_id', () => _effectiveClientId);
+    bool sentAny = false;
+    if (_p2pSocketEngine.isDirectConnected) {
+      if (await _p2pSocketEngine.sendSocketData(outbound)) {
+        sentAny = true;
+      }
     }
-    if (!widget.enableNetwork) return false;
-    return ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+    if (_rtcP2pEngine?.isConnected ?? false) {
+      if (await _rtcP2pEngine!.sendPacket(outbound)) {
+        sentAny = true;
+      }
+    }
+    return sentAny;
+  }
+
+  Future<bool> Function(Map<String, dynamic> packet)? _getActiveDirectSender() {
+    final hasLan = _p2pSocketEngine.isDirectConnected;
+    final hasRtc = _rtcP2pEngine?.isConnected ?? false;
+    if (!hasLan && !hasRtc) return null;
+    if (hasLan && hasRtc) return _sendDirectAll;
+    if (hasLan) return _p2pSocketEngine.sendSocketData;
+    return _rtcP2pEngine!.sendPacket;
+  }
+
+  Future<bool> _sendDirectOrCloud(
+    Map<String, dynamic> packet, {
+    bool alwaysIncludeCloud = false,
+  }) async {
+    final outbound = Map<String, dynamic>.from(packet);
+    outbound.putIfAbsent('client_id', () => _effectiveClientId);
+
+    final sentDirect = await _sendDirectAll(outbound);
+    bool sentCloud = false;
+    if (widget.enableNetwork && (alwaysIncludeCloud || !sentDirect || _hasCloudOnlyPeers)) {
+      sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, outbound);
+    }
+    return sentDirect || sentCloud;
   }
 
   void _refreshConnectionStatusText() {
     if (!mounted) return;
     setState(() {
-      if (_p2pSocketEngine.isDirectConnected) {
+      final hasLan = _p2pSocketEngine.isDirectConnected;
+      final hasRtc = _rtcP2pEngine?.isConnected ?? false;
+      if (hasLan && hasRtc) {
+        _connectionStatusText =
+            "⚡ LAN (${_p2pSocketEngine.activePeerCount}) + WEBRTC (${_rtcP2pEngine!.openChannelCount})";
+      } else if (hasLan) {
         _connectionStatusText = _p2pSocketEngine.connectionStatusText;
-      } else if (_rtcP2pEngine?.isConnected ?? false) {
+      } else if (hasRtc) {
         _connectionStatusText = _rtcP2pEngine!.connectionStatusText;
       } else {
         _connectionStatusText = "🌐 E2EE CLOUD RELAY";
@@ -155,6 +190,10 @@ class ChatScreenState extends State<ChatScreen> {
     });
 
     _socketMsgSub = _p2pSocketEngine.onP2pMessage.listen((packet) {
+      final cid = (packet['client_id'] ?? '').toString();
+      if (cid.isNotEmpty && cid != _effectiveClientId) {
+        _lanPeerClientIds.add(cid);
+      }
       _processIncomingPacket(packet);
     });
 
@@ -202,19 +241,17 @@ class ChatScreenState extends State<ChatScreen> {
 
     if (!widget.enableNetwork) return;
 
-    // Announce connection
+    // Announce connection across both LAN/WebRTC and cloud relay for multi-way rooms.
+    final joinMsgId = "join_${DateTime.now().microsecondsSinceEpoch}";
     final joinPacket = {
       "type": "text",
+      "msg_id": joinMsgId,
       "sender": widget.handle,
       "text": "👋 Joined the chat room!",
-      if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
+      "client_id": _effectiveClientId,
     };
-
-    if (_p2pSocketEngine.isDirectConnected) {
-      _p2pSocketEngine.sendSocketData(joinPacket);
-    } else {
-      ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, joinPacket);
-    }
+    _processedMeshFingerprints.add("text_$joinMsgId");
+    unawaited(_sendDirectOrCloud(joinPacket, alwaysIncludeCloud: true));
 
     // Listen to incoming remote peer cloud messages
     _subscription = ChatLogic.listenCloudMessages(
@@ -223,6 +260,10 @@ class ChatScreenState extends State<ChatScreen> {
       widget.handle,
       localClientId: widget.localClientIdOverride,
     ).listen((packet) {
+      final cid = (packet['client_id'] ?? '').toString();
+      if (cid.isNotEmpty && cid != _effectiveClientId) {
+        _cloudPeerClientIds.add(cid);
+      }
       _processIncomingPacket(packet);
     });
   }
@@ -235,6 +276,11 @@ class ChatScreenState extends State<ChatScreen> {
     final sender = packet['sender'] ?? 'Peer';
     final type = (packet['type'] ?? 'text').toString();
     final senderClientId = (packet['client_id'] ?? '').toString();
+
+    // Never process packets originated by this client instance (prevents LAN mesh self-echo).
+    if (senderClientId.isNotEmpty && senderClientId == _effectiveClientId) {
+      return;
+    }
 
     if (senderClientId.isNotEmpty && senderClientId != _effectiveClientId) {
       unawaited(_rtcP2pEngine?.onPeerSeen(senderClientId));
@@ -265,8 +311,8 @@ class ChatScreenState extends State<ChatScreen> {
       _processedMeshFingerprints.remove(_processedMeshFingerprints.first);
     }
 
-    // MESH GOSSIP CHAINING: Re-broadcast new packet to local P2P socket peers in room
-    if (_p2pSocketEngine.isDirectConnected && type != 'file_nack') {
+    // MESH GOSSIP CHAINING: Only forward to other LAN peers when more than 1 peer is connected.
+    if (_p2pSocketEngine.isDirectConnected && _p2pSocketEngine.activePeerCount > 1 && type != 'file_nack') {
       _p2pSocketEngine.sendSocketData(packet);
     }
 
@@ -280,7 +326,7 @@ class ChatScreenState extends State<ChatScreen> {
         "type": "ack",
         "sender": widget.handle,
         "msg_id": msgId,
-        if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
+        "client_id": _effectiveClientId,
       };
       _sendDirectOrCloud(ackPacket);
 
@@ -319,13 +365,9 @@ class ChatScreenState extends State<ChatScreen> {
           "type": "ack_ack",
           "sender": widget.handle,
           "msg_id": ackId,
-          if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
+          "client_id": _effectiveClientId,
         };
-        if (_p2pSocketEngine.isDirectConnected) {
-          _p2pSocketEngine.sendSocketData(ackAckPacket);
-        } else if (widget.enableNetwork) {
-          ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, ackAckPacket);
-        }
+        _sendDirectOrCloud(ackAckPacket);
       }
     } else if (type == 'ack_ack') {
       // 3. When receiving ACK-ACK, 2-way pipe is verified! Cancel nested router fallback timer
@@ -557,43 +599,42 @@ class ChatScreenState extends State<ChatScreen> {
     );
     _addMessage(myMsg);
 
+    _processedMeshFingerprints.add("text_$msgId");
     final packet = {
       "type": "text",
       "msg_id": msgId,
       "sender": widget.handle,
       "text": text,
       "p2p_candidates": _p2pSocketEngine.getLocalCandidates(),
-      if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
+      "client_id": _effectiveClientId,
     };
 
-    final direct = _getActiveDirectSender();
-    bool sentDirect = false;
-    if (direct != null) {
-      sentDirect = await direct(packet);
-    }
-
-    if (!sentDirect && widget.enableNetwork) {
-      bool success = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+    // Send to direct LAN/WebRTC peers AND Cloud Relay so 3rd-party 4G peers never get starved.
+    final sentDirect = await _sendDirectAll(packet);
+    bool sentCloud = false;
+    if (widget.enableNetwork) {
+      sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
 
       // NOTE: DNS Stealth Mode is dormant and disconnected from Auto fallback.
-      if (!success && ChatLogic.enableDnsStealthMode) {
-        success = await ChatLogic.sendDnsMessage(widget.roomPin, packet);
-        if (success && mounted) {
+      if (!sentCloud && !sentDirect && ChatLogic.enableDnsStealthMode) {
+        sentCloud = await ChatLogic.sendDnsMessage(widget.roomPin, packet);
+        if (sentCloud && mounted) {
           setState(() {
             _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
           });
         }
       }
+    }
 
-      if (!mounted) return;
-      setState(() {
-        myMsg.status = success ? MessageStatus.sent : MessageStatus.failed;
-      });
-    } else {
-      if (!mounted) return;
-      setState(() {
-        myMsg.status = MessageStatus.sent;
-      });
+    if (!mounted) return;
+    final ok = sentDirect || sentCloud || !widget.enableNetwork;
+    setState(() {
+      myMsg.status = ok ? MessageStatus.sent : MessageStatus.failed;
+    });
+    if (!ok && ChatLogic.lastCloudSendError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Send failed (${ChatLogic.lastCloudSendError})')),
+      );
     }
   }
 
@@ -629,7 +670,7 @@ class ChatScreenState extends State<ChatScreen> {
           "file_id": fileId,
           "file_name": safeName,
           "file_bytes": fileBytes,
-          if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
+          "client_id": _effectiveClientId,
         };
 
         final offerPacket = ChatLogic.buildFileOfferPacket(
@@ -639,22 +680,21 @@ class ChatScreenState extends State<ChatScreen> {
           fileId: fileId,
           p2pCandidates: _p2pSocketEngine.getLocalCandidates(),
         );
-        if (widget.localClientIdOverride != null) {
-          offerPacket['client_id'] = widget.localClientIdOverride;
-        }
-        if (!_hasAnyDirectP2p) {
+        offerPacket['client_id'] = _effectiveClientId;
+
+        if (!_hasAnyDirectP2p || _hasCloudOnlyPeers) {
           if (mounted) {
             setState(() {
               txMsg.text = "📡 Punching Direct P2P / WebRTC route ($safeName)...";
             });
           }
-          await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, offerPacket);
+          await _sendDirectOrCloud(offerPacket, alwaysIncludeCloud: true);
           unawaited(_rtcP2pEngine?.ensureConnections());
 
-          // Give peer up to 3.0s to establish LAN TCP or WebRTC UDP hole-punch.
+          // Give peers up to 3.0s to establish LAN TCP or WebRTC UDP hole-punch.
           for (int i = 0; i < 30; i++) {
             await Future.delayed(const Duration(milliseconds: 100));
-            if (_hasAnyDirectP2p || !mounted) break;
+            if ((_hasAnyDirectP2p && !_hasCloudOnlyPeers) || !mounted) break;
           }
         }
 
@@ -662,10 +702,13 @@ class ChatScreenState extends State<ChatScreen> {
 
         // 2. If direct LAN TCP or WebRTC DataChannel is open, send raw binary (zero Base64)!
         final directSender = _getActiveDirectSender();
+        bool sentDirect = false;
         if (directSender != null) {
-          final isWebRtc = !_p2pSocketEngine.isDirectConnected && (_rtcP2pEngine?.isConnected ?? false);
-          final routeLabel = isWebRtc ? 'WebRTC P2P' : 'Local Wi-Fi P2P';
-          bool sentDirect = false;
+          final hasLan = _p2pSocketEngine.isDirectConnected;
+          final hasRtc = _rtcP2pEngine?.isConnected ?? false;
+          final routeLabel = (hasLan && hasRtc)
+              ? 'LAN + WebRTC P2P'
+              : (hasRtc ? 'WebRTC P2P' : 'Local Wi-Fi P2P');
 
           if (fileBytes.length <= 32768) {
             sentDirect = await directSender(binaryFilePacket);
@@ -676,7 +719,7 @@ class ChatScreenState extends State<ChatScreen> {
               fileBytes: fileBytes,
               directSender: directSender,
               fileIdOverride: fileId,
-              clientIdOverride: widget.localClientIdOverride,
+              clientIdOverride: _effectiveClientId,
               onChunkBuilt: (idx, pkt) => _cacheSentChunk(fileId, idx, pkt),
               onProgress: (progress, current, total) {
                 if (!mounted) return;
@@ -689,19 +732,16 @@ class ChatScreenState extends State<ChatScreen> {
           }
 
           if (!mounted) return;
-          setState(() {
-            if (sentDirect) {
+          if (sentDirect && !_hasCloudOnlyPeers) {
+            setState(() {
               txMsg.text = "⚡ $routeLabel Transferred: $safeName";
               txMsg.status = MessageStatus.sent;
-            } else {
-              txMsg.text = "❌ $routeLabel Transfer Failed: $safeName";
-              txMsg.status = MessageStatus.failed;
-            }
-          });
-          return;
+            });
+            return;
+          }
         }
 
-        // 3. Fallback when direct P2P didn't open: single-request zero-Base64 ntfy E2EE attachment!
+        // 3. Send via 1-request zero-Base64 ntfy E2EE attachment if no direct path or cloud-only peers exist.
         if (mounted) {
           setState(() {
             txMsg.text = "☁️ Uploading Encrypted Attachment ($safeName)...";
@@ -717,7 +757,9 @@ class ChatScreenState extends State<ChatScreen> {
         if (!mounted) return;
         if (uploadedAttachment) {
           setState(() {
-            txMsg.text = "📎 File Sent (1-Request E2EE Attachment): $safeName";
+            txMsg.text = sentDirect
+                ? "⚡📎 Sent via P2P + 1-Request Attachment: $safeName"
+                : "📎 File Sent (1-Request E2EE Attachment): $safeName";
             txMsg.status = MessageStatus.sent;
           });
           return;
@@ -745,11 +787,11 @@ class ChatScreenState extends State<ChatScreen> {
 
         if (!mounted) return;
         setState(() {
-          if (allChunksSent) {
+          if (allChunksSent || sentDirect) {
             txMsg.text = "📎 File Sent Successfully: $safeName";
             txMsg.status = MessageStatus.sent;
           } else {
-            txMsg.text = "❌ File Transfer Failed (Relay rate-limited or offline): $safeName";
+            txMsg.text = "❌ File Transfer Failed (${ChatLogic.lastCloudSendError ?? 'Offline'}): $safeName";
             txMsg.status = MessageStatus.failed;
           }
         });
