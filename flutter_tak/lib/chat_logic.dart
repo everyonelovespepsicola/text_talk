@@ -549,14 +549,26 @@ class ChatLogic {
         return true;
       }
 
-      for (final baseUrl in buildRelayFailoverUrls(relayUrl)) {
-        final status = await _postToSingleRelay(baseUrl, topic, encryptedPayload);
-        if (status == _RelayPostStatus.ok) {
-          return true;
+      final primaryRelay = buildRelayFailoverUrls(relayUrl).first;
+      final retryTargets = <String>[primaryRelay];
+      if (!_isPublicNtfyRelay(primaryRelay) && primaryRelay.startsWith('https://')) {
+        retryTargets.add(primaryRelay.replaceFirst('https://', 'http://'));
+      }
+
+      // Retry the configured relay (up to 2 attempts) instead of jumping to unrelated public servers
+      // where remote peers in the same room are not subscribed.
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          await Future.delayed(const Duration(milliseconds: 600));
         }
-        // Do not split-brain onto another relay when the active relay is merely rate-limiting (429).
-        if (status == _RelayPostStatus.rateLimited) {
-          return false;
+        for (final baseUrl in retryTargets) {
+          final status = await _postToSingleRelay(baseUrl, topic, encryptedPayload);
+          if (status == _RelayPostStatus.ok) {
+            return true;
+          }
+          if (status == _RelayPostStatus.rateLimited) {
+            return false;
+          }
         }
       }
 
@@ -732,6 +744,7 @@ class ChatLogic {
     bool cancelled = false;
     http.Client? activeHttpClient;
     StreamSubscription<Map<String, dynamic>>? busSub;
+    Timer? catchUpPollTimer;
 
     late final StreamController<Map<String, dynamic>> controller;
     controller = StreamController<Map<String, dynamic>>(
@@ -767,28 +780,20 @@ class ChatLogic {
           return;
         }
 
-        final relayCandidates = buildRelayFailoverUrls(relayUrl);
-        int relayIndex = 0;
+        final primaryRelay = buildRelayFailoverUrls(relayUrl).first;
+        final endpoint = _topicEndpoint(primaryRelay, topic);
+        DateTime lastStreamLineAt = DateTime.fromMillisecondsSinceEpoch(0);
+        bool pollInFlight = false;
 
-        while (!cancelled && !controller.isClosed) {
-          final activeRelay = relayCandidates[relayIndex % relayCandidates.length];
-          final endpoint = _topicEndpoint(activeRelay, topic);
-          bool relayResponded = false;
-
-          final client = http.Client();
-          activeHttpClient = client;
+        Future<void> runCatchUpPoll() async {
+          if (cancelled || controller.isClosed || pollInFlight) return;
+          if (DateTime.now().difference(lastStreamLineAt).inSeconds < 2) return;
+          pollInFlight = true;
           try {
-            final streamUrl = "$endpoint/json?since=10m";
-            final request = http.Request('GET', Uri.parse(streamUrl));
-            final response = await client.send(request).timeout(const Duration(seconds: 10));
-
-            if (response.statusCode == 200 && !cancelled) {
-              relayResponded = true;
-              final stream = response.stream
-                  .transform(utf8.decoder)
-                  .transform(const LineSplitter())
-                  .timeout(const Duration(seconds: 75));
-              await for (final line in stream) {
+            final pollUrl = "$endpoint/json?poll=1&since=2m";
+            final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 6));
+            if (res.statusCode == 200 && !cancelled) {
+              for (final line in res.body.split('\n')) {
                 if (cancelled || controller.isClosed) break;
                 final packet = await _decodeRelayLine(
                   line,
@@ -804,44 +809,52 @@ class ChatLogic {
             }
           } catch (_) {
           } finally {
+            pollInFlight = false;
+          }
+        }
+
+        // Catch-up poll every 4s defeats cellular/LTE HTTP chunked-stream buffering/stalls.
+        catchUpPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+          unawaited(runCatchUpPoll());
+        });
+
+        while (!cancelled && !controller.isClosed) {
+          final client = http.Client();
+          activeHttpClient = client;
+          try {
+            final streamUrl = "$endpoint/json?since=10m";
+            final request = http.Request('GET', Uri.parse(streamUrl));
+            final response = await client.send(request).timeout(const Duration(seconds: 10));
+
+            if (response.statusCode == 200 && !cancelled) {
+              final stream = response.stream
+                  .transform(utf8.decoder)
+                  .transform(const LineSplitter())
+                  .timeout(const Duration(seconds: 75));
+              await for (final line in stream) {
+                if (cancelled || controller.isClosed) break;
+                lastStreamLineAt = DateTime.now();
+                final packet = await _decodeRelayLine(
+                  line,
+                  pin,
+                  myUserHandle,
+                  seenIds,
+                  localClientId: localClientId,
+                );
+                if (packet != null && !cancelled && !controller.isClosed) {
+                  controller.add(packet);
+                }
+              }
+            } else {
+              await runCatchUpPoll();
+            }
+          } catch (_) {
+            await runCatchUpPoll();
+          } finally {
             client.close();
             if (identical(activeHttpClient, client)) {
               activeHttpClient = null;
             }
-          }
-
-          if (!relayResponded && !cancelled) {
-            for (int offset = 0; offset < relayCandidates.length; offset++) {
-              if (cancelled || controller.isClosed) break;
-              final fallbackBase = relayCandidates[(relayIndex + offset) % relayCandidates.length];
-              final fallbackEndpoint = _topicEndpoint(fallbackBase, topic);
-              try {
-                final pollUrl = "$fallbackEndpoint/json?poll=1&since=5m";
-                final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 4));
-                if (res.statusCode == 200 && !cancelled) {
-                  relayIndex = (relayIndex + offset) % relayCandidates.length;
-                  relayResponded = true;
-                  for (final line in res.body.split('\n')) {
-                    if (cancelled || controller.isClosed) break;
-                    final packet = await _decodeRelayLine(
-                      line,
-                      pin,
-                      myUserHandle,
-                      seenIds,
-                      localClientId: localClientId,
-                    );
-                    if (packet != null && !cancelled && !controller.isClosed) {
-                      controller.add(packet);
-                    }
-                  }
-                  break;
-                }
-              } catch (_) {}
-            }
-          }
-
-          if (!relayResponded) {
-            relayIndex = (relayIndex + 1) % relayCandidates.length;
           }
 
           if (!cancelled) {
@@ -851,6 +864,8 @@ class ChatLogic {
       },
       onCancel: () async {
         cancelled = true;
+        catchUpPollTimer?.cancel();
+        catchUpPollTimer = null;
         activeHttpClient?.close();
         activeHttpClient = null;
         await busSub?.cancel();
