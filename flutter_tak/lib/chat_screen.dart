@@ -626,10 +626,11 @@ class ChatScreenState extends State<ChatScreen> {
       "client_id": _effectiveClientId,
     };
 
-    // Send to direct LAN/WebRTC peers AND Cloud Relay so 3rd-party 4G peers never get starved.
+    // Send directly via LAN/WebRTC; only hit Cloud Relay when no direct path or cloud-only peers exist.
     final sentDirect = await _sendDirectAll(packet);
+    final shouldUseCloud = widget.enableNetwork && (!sentDirect || _hasCloudOnlyPeers);
     bool sentCloud = false;
-    if (widget.enableNetwork) {
+    if (shouldUseCloud) {
       sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
 
       // NOTE: DNS Stealth Mode is dormant and disconnected from Auto fallback.
@@ -651,7 +652,7 @@ class ChatScreenState extends State<ChatScreen> {
         myMsg.status = ok ? MessageStatus.sent : MessageStatus.failed;
       }
     });
-    if (!sentCloud && widget.enableNetwork && ChatLogic.lastCloudSendError != null) {
+    if (shouldUseCloud && !sentCloud && ChatLogic.lastCloudSendError != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(

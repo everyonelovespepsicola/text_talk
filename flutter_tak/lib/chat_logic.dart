@@ -509,8 +509,8 @@ class ChatLogic {
       }
       lastCloudSendError = 'HTTP ${response.statusCode} from $baseUrl';
       if (response.statusCode == 429) {
-        final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 2;
-        final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
+        final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 5;
+        final waitMs = (retryAfterSec * 1000).clamp(1500, 6000);
         await Future.delayed(Duration(milliseconds: waitMs));
         final retryRes = await http.post(
           url,
@@ -782,12 +782,14 @@ class ChatLogic {
 
         final primaryRelay = buildRelayFailoverUrls(relayUrl).first;
         final endpoint = _topicEndpoint(primaryRelay, topic);
-        DateTime lastStreamLineAt = DateTime.fromMillisecondsSinceEpoch(0);
+        DateTime lastStreamActivityAt = DateTime.fromMillisecondsSinceEpoch(0);
+        bool streamOpen = false;
         bool pollInFlight = false;
 
         Future<void> runCatchUpPoll() async {
           if (cancelled || controller.isClosed || pollInFlight) return;
-          if (DateTime.now().difference(lastStreamLineAt).inSeconds < 2) return;
+          // Only poll when stream isn't open or missed an ~45s ntfy keepalive (saves 60-req burst quota).
+          if (streamOpen && DateTime.now().difference(lastStreamActivityAt).inSeconds < 50) return;
           pollInFlight = true;
           try {
             final pollUrl = "$endpoint/json?poll=1&since=2m";
@@ -813,8 +815,8 @@ class ChatLogic {
           }
         }
 
-        // Catch-up poll every 4s defeats cellular/LTE HTTP chunked-stream buffering/stalls.
-        catchUpPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+        // Watchdog timer: only polls if the open stream failed or missed a keepalive.
+        catchUpPollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
           unawaited(runCatchUpPoll());
         });
 
@@ -827,13 +829,15 @@ class ChatLogic {
             final response = await client.send(request).timeout(const Duration(seconds: 10));
 
             if (response.statusCode == 200 && !cancelled) {
+              streamOpen = true;
+              lastStreamActivityAt = DateTime.now();
               final stream = response.stream
                   .transform(utf8.decoder)
                   .transform(const LineSplitter())
                   .timeout(const Duration(seconds: 75));
               await for (final line in stream) {
                 if (cancelled || controller.isClosed) break;
-                lastStreamLineAt = DateTime.now();
+                lastStreamActivityAt = DateTime.now();
                 final packet = await _decodeRelayLine(
                   line,
                   pin,
@@ -846,11 +850,14 @@ class ChatLogic {
                 }
               }
             } else {
+              streamOpen = false;
               await runCatchUpPoll();
             }
           } catch (_) {
+            streamOpen = false;
             await runCatchUpPoll();
           } finally {
+            streamOpen = false;
             client.close();
             if (identical(activeHttpClient, client)) {
               activeHttpClient = null;
