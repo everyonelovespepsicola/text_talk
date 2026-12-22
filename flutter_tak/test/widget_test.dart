@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:text_talk_flutter/main.dart';
 import 'package:text_talk_flutter/chat_logic.dart';
 import 'package:text_talk_flutter/chat_screen.dart';
+import 'package:text_talk_flutter/p2p_socket_engine.dart';
 import 'package:text_talk_flutter/rtc_p2p_engine.dart';
 import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
@@ -456,5 +457,111 @@ void main() {
 
     expect(find.text('from 1 hour ago'), findsOneWidget);
     expect(state.debugPendingAckAckCount, 0);
+  });
+
+  testWidgets('LAN leader election elects lowest client_id, bridges outside packet to LAN, and fails over', (WidgetTester tester) async {
+    final leaderEngine = P2pSocketEngine();
+    final followerEngine = P2pSocketEngine();
+
+    await tester.runAsync(() async {
+      await leaderEngine.initSession(
+        '324842',
+        'PC',
+        clientId: 'c_100',
+        tcpPortOverride: 0,
+        enableBroadcast: false,
+        enableStunProbe: false,
+      );
+      await followerEngine.initSession(
+        '324842',
+        'Phone1',
+        clientId: 'c_200',
+        tcpPortOverride: 0,
+        enableBroadcast: false,
+        enableStunProbe: false,
+      );
+      final ok = await followerEngine.connectToPeerIp('127.0.0.1', leaderEngine.boundTcpPort, true);
+      expect(ok, isTrue);
+      // Wait briefly for _lan_hello exchange on loopback TCP.
+      for (int i = 0; i < 20; i++) {
+        if (leaderEngine.connectedLanClientIds.contains('c_200') &&
+            followerEngine.connectedLanClientIds.contains('c_100')) {
+          break;
+        }
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+    });
+
+    final leaderKey = GlobalKey<ChatScreenState>();
+    final followerKey = GlobalKey<ChatScreenState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            Expanded(
+              child: ChatScreen(
+                key: leaderKey,
+                handle: 'PC',
+                roomPin: '324842',
+                onExit: () {},
+                enableNetwork: false,
+                socketEngineOverride: leaderEngine,
+                localClientIdOverride: 'c_100',
+              ),
+            ),
+            Expanded(
+              child: ChatScreen(
+                key: followerKey,
+                handle: 'Phone1',
+                roomPin: '324842',
+                onExit: () {},
+                enableNetwork: false,
+                socketEngineOverride: followerEngine,
+                localClientIdOverride: 'c_200',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final leaderState = leaderKey.currentState!;
+    final followerState = followerKey.currentState!;
+
+    expect(leaderState.debugIsLanGateway, isTrue);
+    expect(followerState.debugIsLanGateway, isFalse);
+
+    // Simulate an outside 4G packet arriving at the LAN Leader -> bridged onto LAN TCP to Follower.
+    await tester.runAsync(() async {
+      await leaderState.debugProcessIncomingPacket({
+        'type': 'text',
+        'msg_id': '4g_msg_1',
+        'sender': 'Phone4G',
+        'text': 'from 4g bridged by leader',
+        'client_id': 'c_999',
+      }, source: 'rtc');
+      for (int i = 0; i < 20; i++) {
+        if (followerState.debugMessages.any((m) => m.text == 'from 4g bridged by leader')) break;
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+    });
+    await tester.pump();
+
+    expect(followerState.debugMessages.any((m) => m.text == 'from 4g bridged by leader'), isTrue);
+
+    // Failover: when Leader disconnects, Follower automatically promotes itself to LAN Gateway!
+    await tester.runAsync(() async {
+      leaderEngine.dispose();
+      for (int i = 0; i < 20; i++) {
+        if (followerState.debugIsLanGateway) break;
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+    });
+    await tester.pump();
+
+    expect(followerState.debugIsLanGateway, isTrue);
+    followerEngine.dispose();
   });
 }

@@ -16,12 +16,14 @@ class P2pSocketEngine {
   RawDatagramSocket? _udpSocket;
   ServerSocket? _tcpServer;
   final List<Socket> _activePeerSockets = [];
+  final Map<Socket, String> _socketToClientId = {};
   Timer? _beaconTimer;
 
   String? _myLocalIp;
   final Set<String> _allLocalIps = {};
   String _activeRoomPin = "";
   String _myHandle = "";
+  String _myClientId = "";
   int _boundTcpPort = tcpPort;
   int _configuredUdpPort = udpPort;
   bool _disposed = false;
@@ -35,6 +37,8 @@ class P2pSocketEngine {
   bool get isDirectConnected => _activePeerSockets.isNotEmpty && _connectionType == SocketConnectionType.localWifiSocket;
   int get boundTcpPort => _boundTcpPort;
   int get activePeerCount => _activePeerSockets.length;
+  Set<String> get connectedLanClientIds =>
+      _socketToClientId.values.where((id) => id.isNotEmpty).toSet();
 
   String get connectionStatusText {
     switch (_connectionType) {
@@ -184,6 +188,7 @@ class P2pSocketEngine {
   Future<void> initSession(
     String roomPin,
     String myHandle, {
+    String? clientId,
     int? tcpPortOverride,
     int? udpPortOverride,
     bool enableBroadcast = true,
@@ -191,6 +196,7 @@ class P2pSocketEngine {
   }) async {
     _activeRoomPin = roomPin.trim();
     _myHandle = myHandle;
+    _myClientId = (clientId ?? ChatLogic.myClientId).trim();
     _boundTcpPort = tcpPortOverride ?? tcpPort;
     _configuredUdpPort = udpPortOverride ?? udpPort;
     _myLocalIp = await _getLocalIpAddress();
@@ -313,6 +319,17 @@ class P2pSocketEngine {
     _connectionType = SocketConnectionType.localWifiSocket;
     _emitStatus(connectionStatusText);
 
+    if (_myClientId.isNotEmpty) {
+      try {
+        final hello = jsonEncode({
+          'type': '_lan_hello',
+          'sender': _myHandle,
+          'client_id': _myClientId,
+        });
+        socket.add(utf8.encode('$hello\n'));
+      } catch (_) {}
+    }
+
     final rxBytes = <int>[];
     socket.listen(
       (data) {
@@ -332,6 +349,11 @@ class P2pSocketEngine {
               rxBytes.removeRange(0, 8 + frameLen);
               final decoded = ChatLogic.decodeBinaryPacketFrame(frameBytes);
               if (decoded != null) {
+                final cid = (decoded['client_id'] ?? '').toString().trim();
+                if (cid.isNotEmpty && cid != _myClientId && _socketToClientId[socket] != cid) {
+                  _socketToClientId[socket] = cid;
+                  _emitStatus(connectionStatusText);
+                }
                 _emitMessage(decoded);
               }
             } else {
@@ -344,6 +366,12 @@ class P2pSocketEngine {
               try {
                 final jsonDict = jsonDecode(trimmed);
                 if (jsonDict is Map<String, dynamic>) {
+                  final cid = (jsonDict['client_id'] ?? '').toString().trim();
+                  if (cid.isNotEmpty && cid != _myClientId && _socketToClientId[socket] != cid) {
+                    _socketToClientId[socket] = cid;
+                    _emitStatus(connectionStatusText);
+                  }
+                  if (jsonDict['type'] == '_lan_hello') continue;
                   _emitMessage(jsonDict);
                 }
               } catch (_) {}
@@ -358,6 +386,7 @@ class P2pSocketEngine {
 
   void _handleSocketDisconnected(Socket socket) {
     _activePeerSockets.remove(socket);
+    _socketToClientId.remove(socket);
     try {
       socket.destroy();
     } catch (_) {}
@@ -391,7 +420,6 @@ class P2pSocketEngine {
     for (final socket in List<Socket>.from(_activePeerSockets)) {
       try {
         socket.add(wireBytes);
-        await socket.flush();
         success = true;
       } catch (_) {
         deadSockets.add(socket);

@@ -403,6 +403,21 @@ class RtcP2pEngine {
     }
   }
 
+  /// Closes a specific peer's WebRTC session (e.g., when that peer is reached on local LAN).
+  Future<void> closePeer(String peerClientId) => _closeSession(peerClientId);
+
+  /// Closes all WebRTC sessions (e.g., when delegating outside bridging to a LAN gateway leader).
+  Future<void> closeAll() async {
+    if (_sessions.isEmpty) return;
+    final sessions = List<_RtcPeerSession>.from(_sessions.values);
+    _sessions.clear();
+    _helloSentTo.clear();
+    for (final s in sessions) {
+      await s.dispose();
+    }
+    _emitStatus();
+  }
+
   /// Sends a JSON packet (or raw binary frame when `file_bytes` is present) over open DataChannels.
   Future<bool> sendPacket(Map<String, dynamic> packetDict) async {
     if (_disposed) return false;

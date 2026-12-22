@@ -87,7 +87,10 @@ class ChatScreenState extends State<ChatScreen> {
   final Map<String, Map<int, Map<String, dynamic>>> _recentSentFileChunks = {};
   final Set<String> _lanPeerClientIds = {};
   final Set<String> _cloudPeerClientIds = {};
+  final Set<String> _gatewayRemotePeerIds = {};
+  final Set<String> _gatewayRtcPeerIds = {};
   final Map<String, Color> _assignedSenderColors = {};
+  bool _wasLanGateway = true;
 
   void _cacheSentChunk(String fileId, int idx, Map<String, dynamic> pkt) {
     if (!_recentSentFileChunks.containsKey(fileId) && _recentSentFileChunks.length >= 2) {
@@ -107,6 +110,18 @@ class ChatScreenState extends State<ChatScreen> {
     _p2pSocketEngine = widget.socketEngineOverride ?? P2pSocketEngine();
     if (widget.enableNetwork) {
       _initSocketEngine();
+    } else if (widget.socketEngineOverride != null) {
+      _socketStatusSub = _p2pSocketEngine.onStatusChanged.listen((_) {
+        _onLanTopologyChanged();
+      });
+      _socketMsgSub = _p2pSocketEngine.onP2pMessage.listen((packet) {
+        final cid = (packet['client_id'] ?? '').toString();
+        if (cid.isNotEmpty && cid != _effectiveClientId) {
+          _lanPeerClientIds.add(cid);
+        }
+        _processIncomingPacket(packet, source: 'lan');
+      });
+      _onLanTopologyChanged();
     }
     _startSession();
   }
@@ -114,17 +129,43 @@ class ChatScreenState extends State<ChatScreen> {
   /// Exposes read-only snapshot of messages and pending ACK-ACK timers for internal test harnesses.
   List<ChatMessage> get debugMessages => List<ChatMessage>.unmodifiable(_messages);
   int get debugPendingAckAckCount => _pendingAckAckTimers.length;
-  Future<void> debugProcessIncomingPacket(Map<String, dynamic> packet) => _processIncomingPacket(packet);
+  bool get debugIsLanGateway => _isLanGateway;
+  Future<void> debugProcessIncomingPacket(
+    Map<String, dynamic> packet, {
+    String source = 'local',
+  }) =>
+      _processIncomingPacket(packet, source: source);
 
   String get _effectiveClientId => widget.localClientIdOverride ?? ChatLogic.myClientId;
+
+  Set<String> get _activeLanPeerIds =>
+      _p2pSocketEngine.connectedLanClientIds.isNotEmpty
+          ? _p2pSocketEngine.connectedLanClientIds
+          : _lanPeerClientIds;
+
+  /// Deterministic LAN leader election: smallest client_id among connected LAN peers + self.
+  bool get _isLanGateway {
+    if (!_p2pSocketEngine.isDirectConnected) return true;
+    final peers = _activeLanPeerIds;
+    if (peers.isEmpty) return true;
+    final all = {...peers, _effectiveClientId};
+    final leaderId = all.reduce((a, b) => a.compareTo(b) < 0 ? a : b);
+    return leaderId == _effectiveClientId;
+  }
 
   bool get _hasAnyDirectP2p =>
       _p2pSocketEngine.isDirectConnected || (_rtcP2pEngine?.isConnected ?? false);
 
   bool get _hasCloudOnlyPeers {
+    final lanIds = _activeLanPeerIds;
+    if (!_isLanGateway) {
+      return _gatewayRemotePeerIds.any(
+        (id) => !lanIds.contains(id) && !_gatewayRtcPeerIds.contains(id),
+      );
+    }
     final rtcIds = _rtcP2pEngine?.openPeerIds ?? const <String>{};
     return _cloudPeerClientIds.any(
-      (id) => !_lanPeerClientIds.contains(id) && !rtcIds.contains(id),
+      (id) => !lanIds.contains(id) && !rtcIds.contains(id),
     );
   }
 
@@ -137,7 +178,7 @@ class ChatScreenState extends State<ChatScreen> {
         sentAny = true;
       }
     }
-    if (_rtcP2pEngine?.isConnected ?? false) {
+    if (_isLanGateway && (_rtcP2pEngine?.isConnected ?? false)) {
       if (await _rtcP2pEngine!.sendPacket(outbound)) {
         sentAny = true;
       }
@@ -147,7 +188,7 @@ class ChatScreenState extends State<ChatScreen> {
 
   Future<bool> Function(Map<String, dynamic> packet)? _getActiveDirectSender() {
     final hasLan = _p2pSocketEngine.isDirectConnected;
-    final hasRtc = _rtcP2pEngine?.isConnected ?? false;
+    final hasRtc = _isLanGateway && (_rtcP2pEngine?.isConnected ?? false);
     if (!hasLan && !hasRtc) return null;
     if (hasLan && hasRtc) return _sendDirectAll;
     if (hasLan) return _p2pSocketEngine.sendSocketData;
@@ -163,22 +204,72 @@ class ChatScreenState extends State<ChatScreen> {
 
     final sentDirect = await _sendDirectAll(outbound);
     bool sentCloud = false;
-    if (widget.enableNetwork && (alwaysIncludeCloud || !sentDirect || _hasCloudOnlyPeers)) {
+    final allowCloud = _isLanGateway || !sentDirect;
+    if (widget.enableNetwork && allowCloud && (alwaysIncludeCloud || !sentDirect || _hasCloudOnlyPeers)) {
       sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, outbound);
     }
     return sentDirect || sentCloud;
+  }
+
+  void _broadcastGatewayState() {
+    if (!_p2pSocketEngine.isDirectConnected || !_isLanGateway) return;
+    final lanIds = _activeLanPeerIds;
+    final remotePeers = _cloudPeerClientIds.where((id) => !lanIds.contains(id)).toList();
+    final rtcPeers = _rtcP2pEngine?.openPeerIds.toList() ?? const <String>[];
+    unawaited(_p2pSocketEngine.sendSocketData({
+      'type': '_lan_state',
+      'client_id': _effectiveClientId,
+      'remote_peers': remotePeers,
+      'rtc_peers': rtcPeers,
+    }));
+  }
+
+  void _onLanTopologyChanged() {
+    final lanIds = _activeLanPeerIds;
+    final nowGateway = _isLanGateway;
+
+    if (!nowGateway) {
+      // Non-leader delegates outside WebRTC/ntfy to the elected LAN gateway leader.
+      if (_rtcP2pEngine != null &&
+          (_rtcP2pEngine!.knownPeerIds.isNotEmpty || _rtcP2pEngine!.isConnected)) {
+        unawaited(_rtcP2pEngine!.closeAll());
+      }
+    } else {
+      // Close any redundant WebRTC session for peers now directly reachable on LAN.
+      for (final lanId in lanIds) {
+        if (_rtcP2pEngine?.knownPeerIds.contains(lanId) ?? false) {
+          unawaited(_rtcP2pEngine!.closePeer(lanId));
+        }
+      }
+      // If we just became leader after failover, initiate WebRTC to known remote peers.
+      if (!_wasLanGateway) {
+        for (final remoteId in _cloudPeerClientIds) {
+          if (!lanIds.contains(remoteId)) {
+            unawaited(_rtcP2pEngine?.onPeerSeen(remoteId));
+          }
+        }
+      }
+      _broadcastGatewayState();
+    }
+
+    _wasLanGateway = nowGateway;
+    _refreshConnectionStatusText();
   }
 
   void _refreshConnectionStatusText() {
     if (!mounted) return;
     setState(() {
       final hasLan = _p2pSocketEngine.isDirectConnected;
-      final hasRtc = _rtcP2pEngine?.isConnected ?? false;
-      if (hasLan && hasRtc) {
+      final hasRtc = _isLanGateway && (_rtcP2pEngine?.isConnected ?? false);
+      if (hasLan && !_isLanGateway) {
         _connectionStatusText =
-            "⚡ LAN (${_p2pSocketEngine.activePeerCount}) + WEBRTC (${_rtcP2pEngine!.openChannelCount})";
+            "⚡ VIA LAN GATEWAY (${_p2pSocketEngine.activePeerCount} PEERS)";
+      } else if (hasLan && hasRtc) {
+        _connectionStatusText =
+            "⚡ LAN GATEWAY (${_p2pSocketEngine.activePeerCount} LAN + ${_rtcP2pEngine!.openChannelCount} WEBRTC)";
       } else if (hasLan) {
-        _connectionStatusText = _p2pSocketEngine.connectionStatusText;
+        _connectionStatusText =
+            "⚡ LAN GATEWAY (${_p2pSocketEngine.activePeerCount} PEERS)";
       } else if (hasRtc) {
         _connectionStatusText = _rtcP2pEngine!.connectionStatusText;
       } else {
@@ -189,7 +280,7 @@ class ChatScreenState extends State<ChatScreen> {
 
   void _initSocketEngine() {
     _socketStatusSub = _p2pSocketEngine.onStatusChanged.listen((status) {
-      _refreshConnectionStatusText();
+      _onLanTopologyChanged();
     });
 
     _socketMsgSub = _p2pSocketEngine.onP2pMessage.listen((packet) {
@@ -197,7 +288,7 @@ class ChatScreenState extends State<ChatScreen> {
       if (cid.isNotEmpty && cid != _effectiveClientId) {
         _lanPeerClientIds.add(cid);
       }
-      _processIncomingPacket(packet);
+      _processIncomingPacket(packet, source: 'lan');
     });
 
     _rtcP2pEngine = RtcP2pEngine(
@@ -207,13 +298,18 @@ class ChatScreenState extends State<ChatScreen> {
           ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, signalPacket),
     );
     _rtcStatusSub = _rtcP2pEngine!.onStatusChanged.listen((_) {
+      _broadcastGatewayState();
       _refreshConnectionStatusText();
     });
     _rtcMsgSub = _rtcP2pEngine!.onMessage.listen((packet) {
-      _processIncomingPacket(packet);
+      _processIncomingPacket(packet, source: 'rtc');
     });
 
-    _p2pSocketEngine.initSession(widget.roomPin, widget.handle);
+    _p2pSocketEngine.initSession(
+      widget.roomPin,
+      widget.handle,
+      clientId: _effectiveClientId,
+    );
     _runSmartEnvironmentProbe();
   }
 
@@ -268,16 +364,22 @@ class ChatScreenState extends State<ChatScreen> {
       final isRecent = relayTime == null ||
           ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 45;
       if (isRecent && cid.isNotEmpty && cid != _effectiveClientId) {
-        _cloudPeerClientIds.add(cid);
+        final added = _cloudPeerClientIds.add(cid);
+        if (added && _isLanGateway) {
+          _broadcastGatewayState();
+        }
       }
-      _processIncomingPacket(packet);
+      _processIncomingPacket(packet, source: 'cloud');
     });
   }
 
   final Set<String> _processedMeshFingerprints = {};
   final Map<String, Timer> _pendingAckAckTimers = {};
 
-  Future<void> _processIncomingPacket(Map<String, dynamic> packet) async {
+  Future<void> _processIncomingPacket(
+    Map<String, dynamic> packet, {
+    String source = 'local',
+  }) async {
     if (!mounted) return;
     final sender = packet['sender'] ?? 'Peer';
     final type = (packet['type'] ?? 'text').toString();
@@ -288,19 +390,36 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    if (type == '_lan_state') {
+      final remote = packet['remote_peers'];
+      final rtc = packet['rtc_peers'];
+      if (remote is List) {
+        _gatewayRemotePeerIds
+          ..clear()
+          ..addAll(remote.map((e) => e.toString()));
+      }
+      if (rtc is List) {
+        _gatewayRtcPeerIds
+          ..clear()
+          ..addAll(rtc.map((e) => e.toString()));
+      }
+      return;
+    }
+
     final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
     final isRecent = relayTime == null ||
         ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 45;
 
-    if (isRecent &&
+    if (_isLanGateway &&
+        isRecent &&
         senderClientId.isNotEmpty &&
         senderClientId != _effectiveClientId &&
-        !_lanPeerClientIds.contains(senderClientId)) {
+        !_activeLanPeerIds.contains(senderClientId)) {
       unawaited(_rtcP2pEngine?.onPeerSeen(senderClientId));
     }
 
     if (type.startsWith('rtc_')) {
-      if (!isRecent) return;
+      if (!isRecent || !_isLanGateway) return;
       await _rtcP2pEngine?.handleSignalPacket(packet);
       return;
     }
@@ -325,9 +444,26 @@ class ChatScreenState extends State<ChatScreen> {
       _processedMeshFingerprints.remove(_processedMeshFingerprints.first);
     }
 
-    // MESH GOSSIP CHAINING: Only forward to other LAN peers when more than 1 peer is connected.
-    if (_p2pSocketEngine.isDirectConnected && _p2pSocketEngine.activePeerCount > 1 && type != 'file_nack') {
-      _p2pSocketEngine.sendSocketData(packet);
+    // LAN LEADER GATEWAY BRIDGING:
+    // - Leader forwards LAN packets outward to WebRTC / Cloud (when cloud-only peers exist).
+    // - Leader forwards outside (WebRTC / Cloud) packets inward to LAN peers.
+    // - Non-leaders do not bridge back, preventing loops and duplicate cloud traffic.
+    if (_isLanGateway && type != 'file_nack') {
+      if (source == 'lan') {
+        if (_p2pSocketEngine.activePeerCount > 1) {
+          unawaited(_p2pSocketEngine.sendSocketData(packet));
+        }
+        if (_rtcP2pEngine?.isConnected ?? false) {
+          unawaited(_rtcP2pEngine!.sendPacket(packet));
+        }
+        if (widget.enableNetwork && type != 'file_chunk' && _hasCloudOnlyPeers) {
+          unawaited(ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet));
+        }
+      } else if (source == 'rtc' || source == 'cloud') {
+        if (_p2pSocketEngine.isDirectConnected && isRecent) {
+          unawaited(_p2pSocketEngine.sendSocketData(packet));
+        }
+      }
     }
 
     // 1. When receiving a recent non-chunk message (text/file), reply with reverse ACK confirmation packet
@@ -337,7 +473,8 @@ class ChatScreenState extends State<ChatScreen> {
         type != 'file_chunk' &&
         type != 'file_nack' &&
         msgId.toString().isNotEmpty &&
-        !msgId.toString().startsWith('join_')) {
+        !msgId.toString().startsWith('join_') &&
+        (_isLanGateway || source == 'lan')) {
       final ackPacket = {
         "type": "ack",
         "sender": widget.handle,
@@ -638,9 +775,10 @@ class ChatScreenState extends State<ChatScreen> {
       "client_id": _effectiveClientId,
     };
 
-    // Send directly via LAN/WebRTC; only hit Cloud Relay when no direct path or cloud-only peers exist.
+    // Send directly via LAN/WebRTC; non-leaders delegate outside delivery to the LAN gateway leader.
     final sentDirect = await _sendDirectAll(packet);
-    final shouldUseCloud = widget.enableNetwork && (!sentDirect || _hasCloudOnlyPeers);
+    final shouldUseCloud = widget.enableNetwork &&
+        (!sentDirect || (_isLanGateway && _hasCloudOnlyPeers));
     bool sentCloud = false;
     if (shouldUseCloud) {
       sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
@@ -721,16 +859,18 @@ class ChatScreenState extends State<ChatScreen> {
         );
         offerPacket['client_id'] = _effectiveClientId;
 
-        if (!_hasAnyDirectP2p || _hasCloudOnlyPeers) {
+        if (!_hasAnyDirectP2p || (_isLanGateway && _hasCloudOnlyPeers)) {
           if (mounted) {
             setState(() {
               txMsg.text = "📡 Punching Direct P2P / WebRTC route ($safeName)...";
             });
           }
-          await _sendDirectOrCloud(offerPacket, alwaysIncludeCloud: true);
-          for (final peerId in _cloudPeerClientIds) {
-            if (!_lanPeerClientIds.contains(peerId)) {
-              unawaited(_rtcP2pEngine?.ensureConnections(peerId));
+          await _sendDirectOrCloud(offerPacket, alwaysIncludeCloud: _isLanGateway);
+          if (_isLanGateway) {
+            for (final peerId in _cloudPeerClientIds) {
+              if (!_activeLanPeerIds.contains(peerId)) {
+                unawaited(_rtcP2pEngine?.ensureConnections(peerId));
+              }
             }
           }
 

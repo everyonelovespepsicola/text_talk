@@ -18,6 +18,7 @@ class P2pSocketEngine {
   bool get isDirectConnected => false;
   int get boundTcpPort => tcpPort;
   int get activePeerCount => 0;
+  Set<String> get connectedLanClientIds => const <String>{};
 
   String get connectionStatusText => "🌐 E2EE CLOUD RELAY";
 
@@ -38,6 +39,7 @@ class P2pSocketEngine {
   Future<void> initSession(
     String roomPin,
     String myHandle, {
+    String? clientId,
     int? tcpPortOverride,
     int? udpPortOverride,
     bool enableBroadcast = true,

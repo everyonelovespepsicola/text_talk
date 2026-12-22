@@ -184,6 +184,7 @@ class TestHarnessSuite {
       await peerB.initSession(
         '445566',
         'PeerB',
+        clientId: 'peer_b_client',
         tcpPortOverride: 0,
         enableBroadcast: false,
         enableStunProbe: false,
@@ -191,6 +192,7 @@ class TestHarnessSuite {
       await peerA.initSession(
         '445566',
         'PeerA',
+        clientId: 'peer_a_client',
         tcpPortOverride: 0,
         enableBroadcast: false,
         enableStunProbe: false,
@@ -217,6 +219,12 @@ class TestHarnessSuite {
       final pkt = await receivedByB.future.timeout(const Duration(seconds: 3));
       if (pkt['text'] != 'Loopback TCP OK') {
         throw StateError('Unexpected TCP payload: $pkt');
+      }
+      if (!peerB.connectedLanClientIds.contains('peer_a_client') ||
+          !peerA.connectedLanClientIds.contains('peer_b_client')) {
+        throw StateError(
+          'LAN hello client_id exchange failed: A=${peerA.connectedLanClientIds}, B=${peerB.connectedLanClientIds}',
+        );
       }
 
       final rawBytes = Uint8List.fromList(List<int>.generate(2048, (i) => (i * 7) % 256));
