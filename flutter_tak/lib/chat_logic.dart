@@ -19,11 +19,13 @@ class InMemoryRelayBus {
   final Map<String, List<Map<String, dynamic>>> _topics = {};
   final Map<String, StreamController<Map<String, dynamic>>> _controllers = {};
   final Map<String, String> _attachments = {};
+  final Map<String, Uint8List> _binaryAttachments = {};
   int _seq = 0;
 
   void clear() {
     _topics.clear();
     _attachments.clear();
+    _binaryAttachments.clear();
     for (final c in _controllers.values) {
       c.close();
     }
@@ -57,7 +59,25 @@ class InMemoryRelayBus {
     _pushEvent(topic, event);
   }
 
+  void publishBinaryAttachment(String topic, String fileName, Uint8List encryptedBytes) {
+    final id = 'mem_${++_seq}';
+    final memUrl = 'membin://$id';
+    _binaryAttachments[memUrl] = encryptedBytes;
+    final event = <String, dynamic>{
+      'id': id,
+      'event': 'message',
+      'message': 'You received a file: $fileName',
+      'attachment': {
+        'name': fileName,
+        'url': memUrl,
+        'size': encryptedBytes.length,
+      },
+    };
+    _pushEvent(topic, event);
+  }
+
   String? getAttachment(String url) => _attachments[url];
+  Uint8List? getBinaryAttachment(String url) => _binaryAttachments[url];
 
   void _pushEvent(String topic, Map<String, dynamic> event) {
     final list = _topics.putIfAbsent(topic, () => []);
@@ -287,6 +307,103 @@ class ChatLogic {
     return "v2:${base64Encode(combined)}";
   }
 
+  static const List<int> _binaryFrameMagic = [0x54, 0x54, 0x46, 0x31]; // "TTF1"
+  static const List<int> _binaryEncryptedMagic = [0x54, 0x54, 0x42, 0x31]; // "TTB1"
+
+  static bool _hasMagic(Uint8List data, List<int> magic) {
+    if (data.length < magic.length) return false;
+    for (int i = 0; i < magic.length; i++) {
+      if (data[i] != magic[i]) return false;
+    }
+    return true;
+  }
+
+  /// Packs a packet map containing raw `Uint8List file_bytes` into a compact binary frame (`TTF1`).
+  static Uint8List encodeBinaryPacketFrame(Map<String, dynamic> packetDict) {
+    final headerMap = Map<String, dynamic>.from(packetDict);
+    final rawPayload = headerMap.remove('file_bytes');
+    final payloadBytes = rawPayload is Uint8List
+        ? rawPayload
+        : (rawPayload is List<int> ? Uint8List.fromList(rawPayload) : Uint8List(0));
+    final headerBytes = utf8.encode(jsonEncode(headerMap));
+
+    final out = Uint8List(8 + headerBytes.length + payloadBytes.length);
+    out.setRange(0, 4, _binaryFrameMagic);
+    final bd = ByteData.sublistView(out);
+    bd.setUint32(4, headerBytes.length, Endian.big);
+    out.setRange(8, 8 + headerBytes.length, headerBytes);
+    out.setRange(8 + headerBytes.length, out.length, payloadBytes);
+    return out;
+  }
+
+  /// Unpacks a `TTF1` binary frame back into a packet map with `Uint8List file_bytes`.
+  static Map<String, dynamic>? decodeBinaryPacketFrame(Uint8List frameBytes) {
+    if (!_hasMagic(frameBytes, _binaryFrameMagic) || frameBytes.length < 8) {
+      return null;
+    }
+    try {
+      final bd = ByteData.sublistView(frameBytes);
+      final headerLen = bd.getUint32(4, Endian.big);
+      if (8 + headerLen > frameBytes.length) return null;
+      final headerJson = utf8.decode(frameBytes.sublist(8, 8 + headerLen));
+      final decoded = jsonDecode(headerJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      decoded['file_bytes'] = Uint8List.fromList(frameBytes.sublist(8 + headerLen));
+      return decoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Encrypts a binary file packet directly with AES-256-GCM without Base64 expansion (`TTB1`).
+  static Future<Uint8List> encryptBinaryFilePacket(
+    Map<String, dynamic> packetDict,
+    String pin,
+  ) async {
+    final payloadMap = Map<String, dynamic>.from(packetDict);
+    payloadMap.putIfAbsent('client_id', () => myClientId);
+    final plainFrame = encodeBinaryPacketFrame(payloadMap);
+    final secretKey = await _deriveRoomKey(pin);
+    final nonce = _aesGcm.newNonce();
+    final secretBox = await _aesGcm.encrypt(
+      plainFrame,
+      secretKey: secretKey,
+      nonce: nonce,
+    );
+    final out = Uint8List(4 + secretBox.nonce.length + secretBox.cipherText.length + secretBox.mac.bytes.length);
+    out.setRange(0, 4, _binaryEncryptedMagic);
+    var offset = 4;
+    out.setRange(offset, offset + secretBox.nonce.length, secretBox.nonce);
+    offset += secretBox.nonce.length;
+    out.setRange(offset, offset + secretBox.cipherText.length, secretBox.cipherText);
+    offset += secretBox.cipherText.length;
+    out.setRange(offset, out.length, secretBox.mac.bytes);
+    return out;
+  }
+
+  /// Authenticates and decrypts a `TTB1` binary AES-256-GCM attachment blob.
+  static Future<Map<String, dynamic>?> decryptBinaryFilePacket(
+    Uint8List encryptedBytes,
+    String pin,
+  ) async {
+    if (!_hasMagic(encryptedBytes, _binaryEncryptedMagic) || encryptedBytes.length < 4 + 12 + 16) {
+      return null;
+    }
+    try {
+      final nonce = encryptedBytes.sublist(4, 16);
+      final macBytes = encryptedBytes.sublist(encryptedBytes.length - 16);
+      final cipherText = encryptedBytes.sublist(16, encryptedBytes.length - 16);
+      final secretKey = await _deriveRoomKey(pin);
+      final plain = await _aesGcm.decrypt(
+        SecretBox(cipherText, nonce: nonce, mac: Mac(macBytes)),
+        secretKey: secretKey,
+      );
+      return decodeBinaryPacketFrame(Uint8List.fromList(plain));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Authenticates and decrypts an AES-256-GCM `"v2:"` payload. Returns null on tamper or wrong PIN.
   static Future<Map<String, dynamic>?> decryptPayload(String payloadStr, String pin) async {
     try {
@@ -432,6 +549,7 @@ class ChatLogic {
   }
 
   /// Uploads an E2EE encrypted file packet as a single ntfy attachment (up to 2 MB on public ntfy).
+  /// Uses zero-Base64 `TTB1` binary encryption when `file_bytes` is provided.
   /// Returns true if uploaded in one request, or false if too large / rejected so caller can fall back to chunks.
   static Future<bool> sendCloudAttachment({
     required String relayUrl,
@@ -444,8 +562,11 @@ class ChatLogic {
       final payloadMap = Map<String, dynamic>.from(packetDict);
       payloadMap.putIfAbsent('client_id', () => myClientId);
       final topic = getTopicHash(cleanPin);
-      final encryptedPayload = await encryptPayload(payloadMap, cleanPin);
-      final encryptedBytes = utf8.encode(encryptedPayload);
+
+      final isBinary = payloadMap['file_bytes'] is Uint8List;
+      final Uint8List encryptedBytes = isBinary
+          ? await encryptBinaryFilePacket(payloadMap, cleanPin)
+          : Uint8List.fromList(utf8.encode(await encryptPayload(payloadMap, cleanPin)));
 
       final targetBase = buildRelayFailoverUrls(relayUrl).first;
       final maxBytes = _isPublicNtfyRelay(targetBase) ? 1950 * 1024 : 14 * 1024 * 1024;
@@ -455,7 +576,11 @@ class ChatLogic {
 
       final attName = '${fileIdHint ?? "file_${DateTime.now().millisecondsSinceEpoch}"}.ttenc';
       if (testRelayBus != null) {
-        testRelayBus!.publishAttachment(topic, attName, encryptedPayload);
+        if (isBinary) {
+          testRelayBus!.publishBinaryAttachment(topic, attName, encryptedBytes);
+        } else {
+          testRelayBus!.publishAttachment(topic, attName, utf8.decode(encryptedBytes));
+        }
         return true;
       }
 
@@ -526,18 +651,28 @@ class ChatLogic {
           final attachment = eventJson['attachment'] as Map<String, dynamic>;
           final attUrl = (attachment['url'] ?? '').toString().trim();
           if (attUrl.isNotEmpty) {
+            Uint8List? attBytes;
             String? attBlob;
-            if (attUrl.startsWith('mem://') && testRelayBus != null) {
+            if (attUrl.startsWith('membin://') && testRelayBus != null) {
+              attBytes = testRelayBus!.getBinaryAttachment(attUrl);
+            } else if (attUrl.startsWith('mem://') && testRelayBus != null) {
               attBlob = testRelayBus!.getAttachment(attUrl);
             } else {
               try {
                 final attRes = await http.get(Uri.parse(attUrl)).timeout(const Duration(seconds: 25));
                 if (attRes.statusCode == 200) {
-                  attBlob = utf8.decode(attRes.bodyBytes);
+                  attBytes = attRes.bodyBytes;
                 }
               } catch (_) {}
             }
-            if (attBlob != null && attBlob.isNotEmpty) {
+            if (attBytes != null && attBytes.isNotEmpty) {
+              if (_hasMagic(attBytes, _binaryEncryptedMagic)) {
+                packet = await decryptBinaryFilePacket(attBytes, pin);
+              } else {
+                attBlob = utf8.decode(attBytes, allowMalformed: true);
+              }
+            }
+            if (packet == null && attBlob != null && attBlob.isNotEmpty) {
               packet = await decryptPayload(attBlob, pin);
             }
           }
@@ -826,17 +961,70 @@ class ChatLogic {
     return true;
   }
 
+  /// Streams raw `Uint8List` binary chunks over a direct P2P channel (WebRTC / LAN TCP) with zero Base64.
+  static Future<bool> sendDirectBinaryFileChunks({
+    required String sender,
+    required String fileName,
+    required Uint8List fileBytes,
+    required Future<bool> Function(Map<String, dynamic> packet) directSender,
+    required Function(double progress, int current, int total) onProgress,
+    String? fileIdOverride,
+    String? clientIdOverride,
+    int chunkSize = 16384,
+    void Function(int chunkIdx, Map<String, dynamic> packet)? onChunkBuilt,
+  }) async {
+    final fileId = fileIdOverride ?? "file_${DateTime.now().millisecondsSinceEpoch}";
+    final safeName = sanitizeFileName(fileName);
+    final totalChunks = fileBytes.isEmpty ? 1 : (fileBytes.length / chunkSize).ceil();
+
+    for (int i = 0; i < totalChunks; i++) {
+      final start = i * chunkSize;
+      final end = (start + chunkSize < fileBytes.length) ? start + chunkSize : fileBytes.length;
+      final slice = Uint8List.sublistView(fileBytes, start, end);
+
+      final chunkPacket = {
+        "type": "file_chunk",
+        "msg_id": "${fileId}_chunk_$i",
+        "sender": sender,
+        "file_id": fileId,
+        "file_name": safeName,
+        "chunk_idx": i,
+        "total_chunks": totalChunks,
+        "file_bytes": slice,
+        "client_id": clientIdOverride ?? myClientId,
+      };
+      onChunkBuilt?.call(i, chunkPacket);
+
+      final ok = await directSender(chunkPacket);
+      if (!ok) return false;
+
+      if (i % 4 == 0) {
+        await Future.delayed(const Duration(milliseconds: 2));
+      }
+      onProgress((i + 1) / totalChunks, i + 1, totalChunks);
+    }
+    return true;
+  }
+
   /// Opens the platform file explorer / file manager to reveal the given file path.
   static Future<bool> openFileInExplorer(String filePath) {
     return openFileInExplorerImpl(filePath);
   }
 
-  /// Saves received file bytes safely to Downloads/TextTalk using a sanitized filename.
-  static Future<String> saveReceivedFile(String fileName, String base64Data) async {
+  /// Saves received raw file bytes safely to Downloads/TextTalk using a sanitized filename.
+  static Future<String> saveReceivedFileBytes(String fileName, Uint8List bytes) async {
     try {
       final safeName = sanitizeFileName(fileName);
-      final bytes = base64Decode(base64Data);
       return await saveFileBytesImpl(safeName, bytes);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  /// Saves received Base64 file data safely to Downloads/TextTalk using a sanitized filename.
+  static Future<String> saveReceivedFile(String fileName, String base64Data) async {
+    try {
+      return await saveReceivedFileBytes(fileName, base64Decode(base64Data));
     } catch (_) {
       return "";
     }

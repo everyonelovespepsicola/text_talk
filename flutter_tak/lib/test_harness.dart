@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'chat_logic.dart';
@@ -38,6 +39,7 @@ class TestHarnessSuite {
     results.add(await _runCase('loopback_p2p_tcp_socket_handshake', _testLoopbackTcpP2p));
     results.add(await _runCase('chunked_file_transfer_reassembly', _testChunkedFileTransfer));
     results.add(await _runCase('cloud_attachment_single_request_roundtrip', _testCloudAttachmentRoundtrip));
+    results.add(await _runCase('binary_cloud_attachment_zero_base64_roundtrip', _testBinaryCloudAttachment));
     return results;
   }
 
@@ -195,8 +197,13 @@ class TestHarnessSuite {
       );
 
       final receivedByB = Completer<Map<String, dynamic>>();
+      final receivedBinByB = Completer<Map<String, dynamic>>();
       final subB = peerB.onP2pMessage.listen((pkt) {
-        if (!receivedByB.isCompleted) receivedByB.complete(pkt);
+        if (pkt['type'] == 'text' && !receivedByB.isCompleted) {
+          receivedByB.complete(pkt);
+        } else if (pkt['type'] == 'file' && !receivedBinByB.isCompleted) {
+          receivedBinByB.complete(pkt);
+        }
       });
 
       final connected = await peerA.connectToPeerIp('127.0.0.1', peerB.boundTcpPort, true);
@@ -208,11 +215,27 @@ class TestHarnessSuite {
       if (!sent) throw StateError('PeerA.sendSocketData failed');
 
       final pkt = await receivedByB.future.timeout(const Duration(seconds: 3));
-      await subB.cancel();
       if (pkt['text'] != 'Loopback TCP OK') {
         throw StateError('Unexpected TCP payload: $pkt');
       }
-      return 'Direct TCP handshake & JSON exchange succeeded on 127.0.0.1:${peerB.boundTcpPort}';
+
+      final rawBytes = Uint8List.fromList(List<int>.generate(2048, (i) => (i * 7) % 256));
+      final sentBin = await peerA.sendSocketData({
+        'type': 'file',
+        'sender': 'PeerA',
+        'file_id': 'tcp_bin_1',
+        'file_name': 'raw.bin',
+        'file_bytes': rawBytes,
+      });
+      if (!sentBin) throw StateError('PeerA binary sendSocketData failed');
+
+      final binPkt = await receivedBinByB.future.timeout(const Duration(seconds: 3));
+      await subB.cancel();
+      final rxBytes = binPkt['file_bytes'];
+      if (rxBytes is! Uint8List || rxBytes.length != rawBytes.length || rxBytes[1234] != rawBytes[1234]) {
+        throw StateError('Unexpected TCP binary payload');
+      }
+      return 'Direct TCP JSON + binary TTFR exchange succeeded on 127.0.0.1:${peerB.boundTcpPort}';
     } finally {
       peerA.dispose();
       peerB.dispose();
@@ -323,6 +346,62 @@ class TestHarnessSuite {
         throw StateError('Attachment payload mismatch');
       }
       return 'Delivered & decrypted single-request E2EE attachment (${sampleB64.length} B64 chars)';
+    } finally {
+      bus.clear();
+      ChatLogic.testRelayBus = prevBus;
+    }
+  }
+
+  static Future<String> _testBinaryCloudAttachment() async {
+    final prevBus = ChatLogic.testRelayBus;
+    final bus = InMemoryRelayBus();
+    ChatLogic.testRelayBus = bus;
+    try {
+      const pin = '334455';
+      final rawBytes = Uint8List.fromList(List<int>.generate(8192, (i) => (i * 13) % 256));
+      final received = Completer<Map<String, dynamic>>();
+
+      final sub = ChatLogic.listenCloudMessages(
+        ChatLogic.defaultRelay,
+        pin,
+        'Receiver',
+        localClientId: 'rx_bin_client',
+      ).listen((pkt) {
+        if (pkt['type'] == 'file' && !received.isCompleted) {
+          received.complete(pkt);
+        }
+      });
+
+      await Future.delayed(const Duration(milliseconds: 20));
+      final ok = await ChatLogic.sendCloudAttachment(
+        relayUrl: ChatLogic.defaultRelay,
+        pin: pin,
+        fileIdHint: 'bin_att_1',
+        packetDict: {
+          'type': 'file',
+          'sender': 'Sender',
+          'file_id': 'bin_att_1',
+          'file_name': 'archive.7z',
+          'file_bytes': rawBytes,
+          'client_id': 'tx_bin_client',
+        },
+      );
+      if (!ok) {
+        throw StateError('Binary sendCloudAttachment returned false');
+      }
+
+      final pkt = await received.future.timeout(const Duration(seconds: 3));
+      await sub.cancel();
+      final rxBytes = pkt['file_bytes'];
+      if (rxBytes is! Uint8List || rxBytes.length != rawBytes.length || pkt['file_name'] != 'archive.7z') {
+        throw StateError('Binary attachment payload mismatch');
+      }
+      for (int i = 0; i < rawBytes.length; i += 257) {
+        if (rxBytes[i] != rawBytes[i]) {
+          throw StateError('Byte mismatch at offset $i');
+        }
+      }
+      return 'Delivered & decrypted zero-Base64 TTB1 attachment (${rawBytes.length} raw bytes)';
     } finally {
       bus.clear();
       ChatLogic.testRelayBus = prevBus;

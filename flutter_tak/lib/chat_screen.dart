@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'chat_logic.dart';
@@ -75,12 +76,20 @@ class ChatScreenState extends State<ChatScreen> {
   String _connectionStatusText = "🌐 E2EE CLOUD RELAY";
 
   final Map<String, Map<int, String>> _incomingFileChunks = {};
+  final Map<String, Map<int, Uint8List>> _incomingBinaryFileChunks = {};
   final Map<String, String> _incomingFileNames = {};
   final Map<String, int> _incomingFileTotals = {};
   final Map<String, ChatMessage> _incomingMsgMap = {};
   final Map<String, Timer> _chunkStallTimers = {};
   final Map<String, int> _chunkNackAttempts = {};
   final Map<String, Map<int, Map<String, dynamic>>> _recentSentFileChunks = {};
+
+  void _cacheSentChunk(String fileId, int idx, Map<String, dynamic> pkt) {
+    if (!_recentSentFileChunks.containsKey(fileId) && _recentSentFileChunks.length >= 2) {
+      _recentSentFileChunks.remove(_recentSentFileChunks.keys.first);
+    }
+    _recentSentFileChunks.putIfAbsent(fileId, () => {})[idx] = pkt;
+  }
 
   bool _showEmojiBar = false;
 
@@ -399,14 +408,23 @@ class ChatScreenState extends State<ChatScreen> {
       final name = ChatLogic.sanitizeFileName((packet['file_name'] ?? 'attachment.dat').toString());
       final idx = packet['chunk_idx'] as int? ?? 0;
       final total = packet['total_chunks'] as int? ?? 1;
-      final chunkData = packet['chunk_data'] ?? '';
+      final rawBinaryChunk = packet['file_bytes'];
 
-      _incomingFileChunks.putIfAbsent(fileId, () => {});
-      _incomingFileChunks[fileId]![idx] = chunkData.toString();
+      int currentReceived;
+      if (rawBinaryChunk is Uint8List) {
+        _incomingBinaryFileChunks.putIfAbsent(fileId, () => {});
+        _incomingBinaryFileChunks[fileId]![idx] = rawBinaryChunk;
+        currentReceived = _incomingBinaryFileChunks[fileId]!.length;
+      } else {
+        final chunkData = packet['chunk_data'] ?? '';
+        _incomingFileChunks.putIfAbsent(fileId, () => {});
+        _incomingFileChunks[fileId]![idx] = chunkData.toString();
+        currentReceived = _incomingFileChunks[fileId]!.length;
+      }
+
       _incomingFileNames[fileId] = name;
       _incomingFileTotals[fileId] = total;
 
-      final currentReceived = _incomingFileChunks[fileId]!.length;
       final percent = ((currentReceived / total) * 100).toInt();
 
       if (!_incomingMsgMap.containsKey(fileId)) {
@@ -429,12 +447,23 @@ class ChatScreenState extends State<ChatScreen> {
       if (currentReceived == total) {
         _chunkStallTimers.remove(fileId)?.cancel();
         _chunkNackAttempts.remove(fileId);
-        final buffer = StringBuffer();
-        for (int i = 0; i < total; i++) {
-          buffer.write(_incomingFileChunks[fileId]![i] ?? '');
+
+        final String savedPath;
+        if (_incomingBinaryFileChunks.containsKey(fileId)) {
+          final builder = BytesBuilder(copy: false);
+          final map = _incomingBinaryFileChunks[fileId]!;
+          for (int i = 0; i < total; i++) {
+            final part = map[i];
+            if (part != null) builder.add(part);
+          }
+          savedPath = await ChatLogic.saveReceivedFileBytes(name, builder.takeBytes());
+        } else {
+          final buffer = StringBuffer();
+          for (int i = 0; i < total; i++) {
+            buffer.write(_incomingFileChunks[fileId]![i] ?? '');
+          }
+          savedPath = await ChatLogic.saveReceivedFile(name, buffer.toString());
         }
-        final fullBase64 = buffer.toString();
-        final savedPath = await ChatLogic.saveReceivedFile(name, fullBase64);
         if (!mounted) return;
 
         final rxMsg = _incomingMsgMap[fileId];
@@ -448,6 +477,7 @@ class ChatScreenState extends State<ChatScreen> {
         }
 
         _incomingFileChunks.remove(fileId);
+        _incomingBinaryFileChunks.remove(fileId);
         _incomingFileNames.remove(fileId);
         _incomingFileTotals.remove(fileId);
         _incomingMsgMap.remove(fileId);
@@ -457,9 +487,12 @@ class ChatScreenState extends State<ChatScreen> {
     } else if (type == 'file') {
       final fileId = packet['file_id'] ?? '';
       final name = ChatLogic.sanitizeFileName((packet['file_name'] ?? 'attachment.dat').toString());
+      final rawBinaryFile = packet['file_bytes'];
       final fileData = packet['file_data'] ?? '';
       String savedPath = "";
-      if (fileData.toString().isNotEmpty) {
+      if (rawBinaryFile is Uint8List && rawBinaryFile.isNotEmpty) {
+        savedPath = await ChatLogic.saveReceivedFileBytes(name, rawBinaryFile);
+      } else if (fileData.toString().isNotEmpty) {
         savedPath = await ChatLogic.saveReceivedFile(name, fileData.toString());
       }
       if (!mounted) return;
@@ -571,19 +604,12 @@ class ChatScreenState extends State<ChatScreen> {
         final file = result.files.single;
         final fileName = file.name;
         final fileSize = file.size;
-        final bytes = file.bytes;
-
-        String base64Str = "";
-        if (bytes != null) {
-          base64Str = base64Encode(bytes);
-        } else if (file.path != null) {
-          final readBytes = await readFileBytesFromPathImpl(file.path!);
-          if (readBytes != null) {
-            base64Str = base64Encode(readBytes);
-          }
+        Uint8List? fileBytes = file.bytes;
+        if (fileBytes == null && file.path != null) {
+          fileBytes = await readFileBytesFromPathImpl(file.path!);
         }
 
-        if (base64Str.isEmpty) return;
+        if (fileBytes == null || fileBytes.isEmpty) return;
 
         final fileId = "file_${DateTime.now().millisecondsSinceEpoch}";
         final safeName = ChatLogic.sanitizeFileName(fileName);
@@ -597,12 +623,13 @@ class ChatScreenState extends State<ChatScreen> {
         );
         _addMessage(txMsg);
 
-        final filePacket = {
+        final binaryFilePacket = {
           "type": "file",
           "sender": widget.handle,
           "file_id": fileId,
           "file_name": safeName,
-          "file_data": base64Str,
+          "file_bytes": fileBytes,
+          if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
         };
 
         final offerPacket = ChatLogic.buildFileOfferPacket(
@@ -633,27 +660,24 @@ class ChatScreenState extends State<ChatScreen> {
 
         if (!mounted) return;
 
-        // 2. If direct LAN TCP or WebRTC DataChannel is open, send directly!
+        // 2. If direct LAN TCP or WebRTC DataChannel is open, send raw binary (zero Base64)!
         final directSender = _getActiveDirectSender();
         if (directSender != null) {
           final isWebRtc = !_p2pSocketEngine.isDirectConnected && (_rtcP2pEngine?.isConnected ?? false);
           final routeLabel = isWebRtc ? 'WebRTC P2P' : 'Local Wi-Fi P2P';
           bool sentDirect = false;
 
-          if (base64Str.length <= 32768) {
-            sentDirect = await directSender(filePacket);
+          if (fileBytes.length <= 32768) {
+            sentDirect = await directSender(binaryFilePacket);
           } else {
-            sentDirect = await ChatLogic.sendLargeFileChunks(
-              relayUrl: widget.relayUrl,
-              pin: widget.roomPin,
+            sentDirect = await ChatLogic.sendDirectBinaryFileChunks(
               sender: widget.handle,
               fileName: safeName,
-              base64Data: base64Str,
-              directSenderProvider: _getActiveDirectSender,
+              fileBytes: fileBytes,
+              directSender: directSender,
               fileIdOverride: fileId,
-              onChunkBuilt: (idx, pkt) {
-                _recentSentFileChunks.putIfAbsent(fileId, () => {})[idx] = pkt;
-              },
+              clientIdOverride: widget.localClientIdOverride,
+              onChunkBuilt: (idx, pkt) => _cacheSentChunk(fileId, idx, pkt),
               onProgress: (progress, current, total) {
                 if (!mounted) return;
                 setState(() {
@@ -677,7 +701,7 @@ class ChatScreenState extends State<ChatScreen> {
           return;
         }
 
-        // 3. Fallback when direct P2P didn't open: try single-request ntfy E2EE attachment first!
+        // 3. Fallback when direct P2P didn't open: single-request zero-Base64 ntfy E2EE attachment!
         if (mounted) {
           setState(() {
             txMsg.text = "☁️ Uploading Encrypted Attachment ($safeName)...";
@@ -686,7 +710,7 @@ class ChatScreenState extends State<ChatScreen> {
         final uploadedAttachment = await ChatLogic.sendCloudAttachment(
           relayUrl: widget.relayUrl,
           pin: widget.roomPin,
-          packetDict: filePacket,
+          packetDict: binaryFilePacket,
           fileIdHint: fileId,
         );
 
@@ -699,7 +723,8 @@ class ChatScreenState extends State<ChatScreen> {
           return;
         }
 
-        // 4. Final fallback for oversized files (> ~1.95 MB on public ntfy): pinned chunked stream + NACK recovery.
+        // 4. Final fallback for oversized files (> ~1.95 MB on public ntfy): inline Base64 chunks + NACK recovery.
+        final base64Str = base64Encode(fileBytes);
         final allChunksSent = await ChatLogic.sendLargeFileChunks(
           relayUrl: widget.relayUrl,
           pin: widget.roomPin,
@@ -708,9 +733,7 @@ class ChatScreenState extends State<ChatScreen> {
           base64Data: base64Str,
           directSenderProvider: _getActiveDirectSender,
           fileIdOverride: fileId,
-          onChunkBuilt: (idx, pkt) {
-            _recentSentFileChunks.putIfAbsent(fileId, () => {})[idx] = pkt;
-          },
+          onChunkBuilt: (idx, pkt) => _cacheSentChunk(fileId, idx, pkt),
           onProgress: (progress, current, total) {
             if (!mounted) return;
             setState(() {

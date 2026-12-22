@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'chat_logic.dart';
 
 enum SocketConnectionType {
   localWifiSocket,
@@ -312,27 +313,41 @@ class P2pSocketEngine {
     _connectionType = SocketConnectionType.localWifiSocket;
     _emitStatus(connectionStatusText);
 
-    final buffer = StringBuffer();
+    final rxBytes = <int>[];
     socket.listen(
       (data) {
         try {
-          buffer.write(utf8.decode(data, allowMalformed: true));
-          final content = buffer.toString();
-          final lines = content.split('\n');
-          buffer.clear();
-          // Keep any trailing partial line until newline arrives
-          if (!content.endsWith('\n')) {
-            buffer.write(lines.removeLast());
-          }
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (trimmed.isEmpty) continue;
-            try {
-              final jsonDict = jsonDecode(trimmed);
-              if (jsonDict is Map<String, dynamic>) {
-                _emitMessage(jsonDict);
+          rxBytes.addAll(data);
+          while (rxBytes.isNotEmpty) {
+            if (rxBytes.length >= 4 &&
+                rxBytes[0] == 0x54 &&
+                rxBytes[1] == 0x54 &&
+                rxBytes[2] == 0x46 &&
+                rxBytes[3] == 0x52) {
+              if (rxBytes.length < 8) break;
+              final header = Uint8List.fromList(rxBytes.sublist(4, 8));
+              final frameLen = ByteData.sublistView(header).getUint32(0, Endian.big);
+              if (rxBytes.length < 8 + frameLen) break;
+              final frameBytes = Uint8List.fromList(rxBytes.sublist(8, 8 + frameLen));
+              rxBytes.removeRange(0, 8 + frameLen);
+              final decoded = ChatLogic.decodeBinaryPacketFrame(frameBytes);
+              if (decoded != null) {
+                _emitMessage(decoded);
               }
-            } catch (_) {}
+            } else {
+              final nl = rxBytes.indexOf(0x0A);
+              if (nl == -1) break;
+              final lineBytes = rxBytes.sublist(0, nl);
+              rxBytes.removeRange(0, nl + 1);
+              final trimmed = utf8.decode(lineBytes, allowMalformed: true).trim();
+              if (trimmed.isEmpty) continue;
+              try {
+                final jsonDict = jsonDecode(trimmed);
+                if (jsonDict is Map<String, dynamic>) {
+                  _emitMessage(jsonDict);
+                }
+              } catch (_) {}
+            }
           }
         } catch (_) {}
       },
@@ -353,16 +368,29 @@ class P2pSocketEngine {
     _emitStatus(connectionStatusText);
   }
 
-  /// Sends a JSON-line packet over direct TCP sockets to all connected peers in the room.
+  /// Sends a JSON-line packet (or binary `TTFR` frame when `file_bytes` is present) over direct TCP sockets.
   Future<bool> sendSocketData(Map<String, dynamic> packetDict) async {
     if (_disposed || _activePeerSockets.isEmpty) return false;
     bool success = false;
-    final jsonStr = jsonEncode(packetDict);
+    final Uint8List wireBytes;
+    if (packetDict['file_bytes'] is Uint8List) {
+      final frame = ChatLogic.encodeBinaryPacketFrame(packetDict);
+      final out = Uint8List(8 + frame.length);
+      out[0] = 0x54; // T
+      out[1] = 0x54; // T
+      out[2] = 0x46; // F
+      out[3] = 0x52; // R
+      ByteData.sublistView(out).setUint32(4, frame.length, Endian.big);
+      out.setRange(8, out.length, frame);
+      wireBytes = out;
+    } else {
+      wireBytes = Uint8List.fromList(utf8.encode('${jsonEncode(packetDict)}\n'));
+    }
     final deadSockets = <Socket>[];
 
     for (final socket in List<Socket>.from(_activePeerSockets)) {
       try {
-        socket.writeln(jsonStr);
+        socket.add(wireBytes);
         await socket.flush();
         success = true;
       } catch (_) {

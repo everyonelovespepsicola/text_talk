@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'chat_logic.dart';
 
 class _RtcPeerSession {
   final String peerClientId;
@@ -197,10 +199,16 @@ class RtcP2pEngine {
       }
     };
     channel.onMessage = (RTCDataChannelMessage msg) {
-      if (_disposed || session.disposed || msg.isBinary) return;
+      if (_disposed || session.disposed) return;
       try {
-        final decoded = jsonDecode(msg.text);
-        if (decoded is Map<String, dynamic> && !_messageController.isClosed) {
+        Map<String, dynamic>? decoded;
+        if (msg.isBinary) {
+          decoded = ChatLogic.decodeBinaryPacketFrame(msg.binary);
+        } else {
+          final obj = jsonDecode(msg.text);
+          if (obj is Map<String, dynamic>) decoded = obj;
+        }
+        if (decoded != null && !_messageController.isClosed) {
           _messageController.add(decoded);
         }
       } catch (_) {}
@@ -390,13 +398,16 @@ class RtcP2pEngine {
     }
   }
 
-  /// Sends a JSON packet over all currently open WebRTC DataChannels.
+  /// Sends a JSON packet (or raw binary frame when `file_bytes` is present) over open DataChannels.
   Future<bool> sendPacket(Map<String, dynamic> packetDict) async {
     if (_disposed) return false;
     final openSessions = _sessions.values.where((s) => s.isChannelOpen).toList();
     if (openSessions.isEmpty) return false;
 
-    final jsonStr = jsonEncode(packetDict);
+    final isBinary = packetDict['file_bytes'] is Uint8List;
+    final RTCDataChannelMessage outgoing = isBinary
+        ? RTCDataChannelMessage.fromBinary(ChatLogic.encodeBinaryPacketFrame(packetDict))
+        : RTCDataChannelMessage(jsonEncode(packetDict));
     bool sentAny = false;
 
     for (final session in openSessions) {
@@ -413,7 +424,7 @@ class RtcP2pEngine {
         if (buffered > 512 * 1024) {
           await Future.delayed(const Duration(milliseconds: 25));
         }
-        await dc.send(RTCDataChannelMessage(jsonStr));
+        await dc.send(outgoing);
         sentAny = true;
       } catch (_) {}
     }

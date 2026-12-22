@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -81,7 +82,7 @@ void main() {
 
   test('Internal TestHarnessSuite passes all self-tests', () async {
     final results = await TestHarnessSuite.runAll();
-    expect(results.length, 7);
+    expect(results.length, 8);
     for (final r in results) {
       // ignore: avoid_print
       print('  -> ${r.toReportLine()}');
@@ -100,10 +101,10 @@ void main() {
     for (int i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
-      if (find.textContaining('Results: 7 / 7 Passed').evaluate().isNotEmpty) break;
+      if (find.textContaining('Results: 8 / 8 Passed').evaluate().isNotEmpty) break;
     }
 
-    expect(find.textContaining('Results: 7 / 7 Passed'), findsOneWidget);
+    expect(find.textContaining('Results: 8 / 8 Passed'), findsOneWidget);
   });
 
   testWidgets('DNS Stealth is dormant and hidden in SettingsScreen', (WidgetTester tester) async {
@@ -251,5 +252,46 @@ void main() {
     expect(sentSignals.first['target_id'], 'client_a');
     expect(await rtc.handleSignalPacket({'type': 'text', 'client_id': 'client_a'}), isFalse);
     await rtc.dispose();
+  });
+
+  testWidgets('ChatScreen reassembles zero-Base64 binary chunks via direct stream', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Receiver',
+          roomPin: '445566',
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final raw = Uint8List.fromList(List<int>.generate(40000, (i) => i % 251));
+    final state = chatKey.currentState!;
+
+    final ok = await tester.runAsync(() async {
+      return await ChatLogic.sendDirectBinaryFileChunks(
+        sender: 'Alice',
+        fileName: 'bundle.zip',
+        fileBytes: raw,
+        chunkSize: 16384,
+        onProgress: (_, __, ___) {},
+        directSender: (pkt) async {
+          final frame = ChatLogic.encodeBinaryPacketFrame(pkt);
+          final decoded = ChatLogic.decodeBinaryPacketFrame(frame)!;
+          await state.debugProcessIncomingPacket(decoded);
+          return true;
+        },
+      );
+    });
+    await tester.pump();
+
+    expect(ok, isTrue);
+    expect(find.textContaining('bundle.zip'), findsOneWidget);
+    expect(find.textContaining('[Chunk'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
