@@ -683,9 +683,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                msg.text,
-                                style: const TextStyle(color: Colors.white, fontSize: 14),
+                              Flexible(
+                                child: Text(
+                                  msg.text,
+                                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                                ),
                               ),
                               if (msg.isMe) ...[
                                 const SizedBox(width: 6),
