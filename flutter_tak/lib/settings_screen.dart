@@ -1,7 +1,7 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'chat_logic.dart';
+import 'platform_io.dart';
 import 'theme_engine.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -38,10 +38,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadFeatureToggles();
   }
 
+  @override
+  void dispose() {
+    _hostController.dispose();
+    _portController.dispose();
+    _pubkeyController.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadFeatureToggles() async {
     final toggles = await ChatLogic.loadFeatureToggles();
     final activeRelay = await ChatLogic.loadActiveRelay();
     final themeCity = await ChatLogic.loadThemeCity();
+    if (!mounted) return;
     setState(() {
       _enableWalkie = toggles['enable_walkie'] ?? true;
       _selectedCityTheme = themeCity;
@@ -87,6 +96,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (city == null) return;
     setState(() => _selectedCityTheme = city);
     await ChatLogic.saveThemeCity(city);
+    if (!mounted) return;
     widget.onThemeCityChanged?.call(city);
     widget.onSettingsChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -114,6 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
 
     await ChatLogic.saveActiveRelay(val, url);
+    if (!mounted) return;
     widget.onSettingsChanged?.call();
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -129,6 +140,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final uri = Uri.parse(targetUrl);
       final res = await http.get(uri).timeout(const Duration(seconds: 4));
+      if (!mounted) return;
       if (res.statusCode >= 200 && res.statusCode < 400) {
         setState(() {
           _pingStatus = "🟢 SUCCESS: $targetUrl (${res.statusCode} OK)";
@@ -146,12 +158,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           host = targetUrl.replaceAll("http://", "").replaceAll("https://", "").split(":")[0].split("/")[0];
         }
         int port = uri.port != 0 ? uri.port : 80;
-        final socket = await Socket.connect(host, port, timeout: const Duration(seconds: 3));
-        socket.destroy();
-        setState(() {
-          _pingStatus = "🟢 TCP SOCKET SUCCESS: $host:$port";
-        });
+        final reachable = await testTcpReachabilityImpl(host, port);
+        if (!mounted) return;
+        if (reachable) {
+          setState(() {
+            _pingStatus = "🟢 TCP SOCKET SUCCESS: $host:$port";
+          });
+        } else {
+          setState(() {
+            _pingStatus = "🔴 PING FAILED: $targetUrl";
+          });
+        }
       } catch (_) {
+        if (!mounted) return;
         setState(() {
           _pingStatus = "🔴 PING FAILED: $targetUrl";
         });
@@ -182,6 +201,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
 
     await ChatLogic.saveActiveRelay(customName, formattedUrl, pubKey);
+    if (!mounted) return;
     widget.onSettingsChanged?.call();
 
     ScaffoldMessenger.of(context).showSnackBar(

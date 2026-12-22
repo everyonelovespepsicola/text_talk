@@ -1,16 +1,64 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'package:crypto/crypto.dart';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart' hide Hmac;
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'platform_io.dart';
 
 enum NetworkEnvironment {
   cloudHttp,
   dnsStealth,
   localWifi,
+}
+
+/// Optional in-memory relay bus used by internal test harnesses and unit tests.
+class InMemoryRelayBus {
+  final Map<String, List<Map<String, dynamic>>> _topics = {};
+  final Map<String, StreamController<Map<String, dynamic>>> _controllers = {};
+  int _seq = 0;
+
+  void clear() {
+    _topics.clear();
+    for (final c in _controllers.values) {
+      c.close();
+    }
+    _controllers.clear();
+    _seq = 0;
+  }
+
+  void publish(String topic, String encryptedPayload) {
+    final event = <String, dynamic>{
+      'id': 'mem_${++_seq}',
+      'event': 'message',
+      'message': encryptedPayload,
+    };
+    final list = _topics.putIfAbsent(topic, () => []);
+    list.add(event);
+    if (list.length > 500) {
+      list.removeAt(0);
+    }
+    final ctrl = _controllers[topic];
+    if (ctrl != null && !ctrl.isClosed) {
+      ctrl.add(event);
+    }
+  }
+
+  List<Map<String, dynamic>> poll(String topic) {
+    return List<Map<String, dynamic>>.from(_topics[topic] ?? const []);
+  }
+
+  Stream<Map<String, dynamic>> stream(String topic) {
+    final ctrl = _controllers.putIfAbsent(
+      topic,
+      () => StreamController<Map<String, dynamic>>.broadcast(),
+    );
+    return ctrl.stream;
+  }
 }
 
 class ChatLogic {
@@ -25,135 +73,120 @@ class ChatLogic {
   static const String keyActivePublicKey = "active_public_key";
   static const String defaultRelay = "https://ntfy.sh";
   static const String defaultPublicKey = "";
+  static const int _maxSeenIds = 500;
 
   static NetworkEnvironment activeEnvironment = NetworkEnvironment.cloudHttp;
+  static InMemoryRelayBus? testRelayBus;
 
-  // Probes local network environment on launch (50ms test to detect captive portals / unpaid Wi-Fi)
+  static final AesGcm _aesGcm = AesGcm.with256bits();
+  static final Pbkdf2 _pbkdf2 = Pbkdf2(
+    macAlgorithm: Hmac.sha256(),
+    iterations: 10000,
+    bits: 256,
+  );
+  static final Map<String, SecretKey> _derivedKeyCache = {};
+  static AudioPlayer? _sharedAudioPlayer;
+
+  static final String myClientId = "c_${DateTime.now().microsecondsSinceEpoch}";
+
+  /// Probes local network environment on launch to detect captive portals / unpaid Wi-Fi.
   static Future<NetworkEnvironment> probeNetworkEnvironment(String relayUrl) async {
+    if (testRelayBus != null) {
+      activeEnvironment = NetworkEnvironment.cloudHttp;
+      return activeEnvironment;
+    }
+
     try {
       final probeUrl = relayUrl.isNotEmpty ? relayUrl : defaultRelay;
       final uri = Uri.parse(probeUrl);
       final res = await http.get(uri).timeout(const Duration(milliseconds: 1200));
       if (res.statusCode == 200 || res.statusCode == 301 || res.statusCode == 302) {
-        // If HTTP responds normally without captive portal redirect
         activeEnvironment = NetworkEnvironment.cloudHttp;
         return NetworkEnvironment.cloudHttp;
       }
     } catch (_) {}
 
-    // Target DNS server IPs for direct Port 53 UDP penetration (ISP real DNS + Public DNS)
-    // Direct UDP socket bypasses captive portal OS-level DNS proxies
-    // HTTP probe failed or hit captive portal paywall -> Test DNS Port 53 UDP Probe
-    try {
-      await _sendRawDnsPacket("one.one.one.one");
-      final addresses = await InternetAddress.lookup("one.one.one.one").timeout(const Duration(milliseconds: 1500));
-      if (addresses.isNotEmpty) {
-        // DNS UDP Port 53 is open! Activate DNS Stealth Mode (Unpaid Wi-Fi / Captive Portal Bypass)
-        activeEnvironment = NetworkEnvironment.dnsStealth;
-        return NetworkEnvironment.dnsStealth;
-      }
-    } catch (_) {}
+    if (!kIsWeb) {
+      try {
+        await _sendRawDnsPacket("one.one.one.one");
+        final ok = await probeDnsLookupImpl("one.one.one.one");
+        if (ok) {
+          activeEnvironment = NetworkEnvironment.dnsStealth;
+          return NetworkEnvironment.dnsStealth;
+        }
+      } catch (_) {}
+    }
 
     activeEnvironment = NetworkEnvironment.cloudHttp;
     return NetworkEnvironment.cloudHttp;
   }
 
   static final List<String> targetDnsServersIpv4 = [
-    "75.75.75.75",       // Xfinity Primary IPv4 DNS
-    "75.75.75.76",       // Xfinity Secondary IPv4 DNS
-    "1.1.1.1",           // Cloudflare Primary
-    "1.0.0.1",           // Cloudflare Secondary
-    "8.8.8.8",           // Google Primary
-    "8.8.4.4",           // Google Secondary
-    "9.9.9.9",           // Quad9
+    "75.75.75.75",
+    "75.75.75.76",
+    "1.1.1.1",
+    "1.0.0.1",
+    "8.8.8.8",
+    "8.8.4.4",
+    "9.9.9.9",
   ];
 
   static final List<String> targetDnsServersIpv6 = [
-    "2001:558:feed::2",  // Xfinity Primary IPv6 DNS
-    "2001:558:feed::1",  // Xfinity Secondary IPv6 DNS
-    "2606:4700:4700::1111", // Cloudflare IPv6
-    "2001:4860:4860::8888", // Google IPv6
+    "2001:558:feed::2",
+    "2001:558:feed::1",
+    "2606:4700:4700::1111",
+    "2001:4860:4860::8888",
   ];
 
-  // Builds a standard A-record DNS query packet (12-byte header + qname + qtype + qclass)
   static List<int> _buildDnsQueryPacket(String domain) {
     final buffer = <int>[];
-    // 12-Byte Header
-    buffer.addAll([0x12, 0x34]); // Transaction ID
-    buffer.addAll([0x01, 0x00]); // Standard query, recursion desired
-    buffer.addAll([0x00, 0x01]); // QDCOUNT: 1 question
-    buffer.addAll([0x00, 0x00]); // ANCOUNT: 0
-    buffer.addAll([0x00, 0x00]); // NSCOUNT: 0
-    buffer.addAll([0x00, 0x00]); // ARCOUNT: 0
+    buffer.addAll([0x12, 0x34]);
+    buffer.addAll([0x01, 0x00]);
+    buffer.addAll([0x00, 0x01]);
+    buffer.addAll([0x00, 0x00]);
+    buffer.addAll([0x00, 0x00]);
+    buffer.addAll([0x00, 0x00]);
 
-    // Question QNAME (Labels)
     final labels = domain.split('.');
     for (final label in labels) {
       final bytes = utf8.encode(label);
       buffer.add(bytes.length);
       buffer.addAll(bytes);
     }
-    buffer.add(0x00); // Null byte ends QNAME
+    buffer.add(0x00);
 
-    // QTYPE & QCLASS
-    buffer.addAll([0x00, 0x01]); // QTYPE: A Record
-    buffer.addAll([0x00, 0x01]); // QCLASS: IN (Internet)
+    buffer.addAll([0x00, 0x01]);
+    buffer.addAll([0x00, 0x01]);
     return buffer;
   }
 
-  // Sends raw UDP DNS packet directly to explicit target DNS servers (bypassing OS DNS proxy)
   static Future<void> _sendRawDnsPacket(String dnsQueryHost) async {
     final packet = _buildDnsQueryPacket(dnsQueryHost);
-
-    // 1. Direct IPv4 UDP Socket to explicit DNS Server IPs
-    try {
-      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-      for (final serverIp in targetDnsServersIpv4) {
-        try {
-          socket.send(packet, InternetAddress(serverIp), 53);
-        } catch (_) {}
-      }
-      await Future.delayed(const Duration(milliseconds: 30));
-      socket.close();
-    } catch (_) {}
-
-    // 2. Direct IPv6 UDP Socket to explicit IPv6 DNS Server IPs
-    try {
-      final socketV6 = await RawDatagramSocket.bind(InternetAddress.anyIPv6, 0);
-      for (final serverIp in targetDnsServersIpv6) {
-        try {
-          socketV6.send(packet, InternetAddress(serverIp), 53);
-        } catch (_) {}
-      }
-      await Future.delayed(const Duration(milliseconds: 30));
-      socketV6.close();
-    } catch (_) {}
-
-    // 3. OS libc Fallback Lookup (uses system/router assigned default gateway)
-    try {
-      await InternetAddress.lookup(dnsQueryHost).timeout(const Duration(milliseconds: 1500));
-    } catch (_) {}
+    await sendRawDnsPacketImpl(
+      packet,
+      dnsQueryHost,
+      targetDnsServersIpv4,
+      targetDnsServersIpv6,
+    );
   }
 
-  // Transmits E2EE packet via DNS Subdomain Query (Unpaid Wi-Fi / Captive Portal Bypass)
+  /// Transmits an E2EE packet via DNS subdomain queries (captive portal bypass).
   static Future<bool> sendDnsMessage(String pin, Map<String, dynamic> packetDict) async {
+    if (kIsWeb) return false;
     try {
       final cleanPin = pin.trim();
       packetDict.putIfAbsent('client_id', () => myClientId);
       final topic = getTopicHash(cleanPin);
-      final encryptedB64 = encryptPayload(packetDict, cleanPin);
+      final encryptedPayload = await encryptPayload(packetDict, cleanPin);
 
-      // Clean base32 string for safe DNS subdomain resolution
-      final safePayload = base64Url.encode(utf8.encode(encryptedB64)).replaceAll("=", "").toLowerCase();
-      final chunkSize = 55; // Max DNS label length
+      final safePayload = base64Url.encode(utf8.encode(encryptedPayload)).replaceAll("=", "").toLowerCase();
+      const chunkSize = 55;
       final totalChunks = (safePayload.length / chunkSize).ceil();
 
       for (int i = 0; i < totalChunks; i++) {
         final start = i * chunkSize;
         final end = (start + chunkSize < safePayload.length) ? start + chunkSize : safePayload.length;
         final chunk = safePayload.substring(start, end);
-        
-        // DNS Subdomain Query Pattern: <chunk>.<chunk_idx>.<total>.<topic>.dns.ntfy.sh
         final dnsQueryHost = "$chunk.c$i.t$totalChunks.$topic.dns.ntfy.sh";
         await _sendRawDnsPacket(dnsQueryHost);
       }
@@ -190,189 +223,331 @@ class ChatLogic {
     }
   }
 
-  static final String myClientId = "c_${DateTime.now().microsecondsSinceEpoch}";
+  static Future<SecretKey> _deriveRoomKey(String pin) async {
+    final cleanPin = pin.trim();
+    final cached = _derivedKeyCache[cleanPin];
+    if (cached != null) return cached;
 
-  // E2EE SHA-256 XOR Base64 Payload Encryption
-  static String encryptPayload(Map<String, dynamic> dataDict, String pin) {
-    dataDict.putIfAbsent('client_id', () => myClientId);
-    final rawStr = jsonEncode(dataDict);
-    final keyBytes = sha256.convert(utf8.encode(pin)).bytes;
-    final dataBytes = utf8.encode(rawStr);
-
-    final encrypted = List<int>.generate(
-      dataBytes.length,
-      (i) => dataBytes[i] ^ keyBytes[i % keyBytes.length],
+    final salt = utf8.encode("text_talk_e2ee_v2:${getTopicHash(cleanPin)}");
+    final key = await _pbkdf2.deriveKeyFromPassword(
+      password: cleanPin,
+      nonce: salt,
     );
-
-    return base64Encode(encrypted).replaceAll("\n", "").replaceAll("\r", "");
+    _derivedKeyCache[cleanPin] = key;
+    return key;
   }
 
-  // E2EE SHA-256 XOR Base64 Payload Decryption
-  static Map<String, dynamic>? decryptPayload(String b64Str, String pin) {
+  /// Encrypts a JSON packet with AES-256-GCM using a PBKDF2-derived room key and random 12-byte nonce.
+  static Future<String> encryptPayload(Map<String, dynamic> dataDict, String pin) async {
+    final payloadMap = Map<String, dynamic>.from(dataDict);
+    payloadMap.putIfAbsent('client_id', () => myClientId);
+    final rawBytes = utf8.encode(jsonEncode(payloadMap));
+    final secretKey = await _deriveRoomKey(pin);
+    final nonce = _aesGcm.newNonce();
+    final secretBox = await _aesGcm.encrypt(
+      rawBytes,
+      secretKey: secretKey,
+      nonce: nonce,
+    );
+    final combined = Uint8List.fromList([
+      ...secretBox.nonce,
+      ...secretBox.cipherText,
+      ...secretBox.mac.bytes,
+    ]);
+    return "v2:${base64Encode(combined)}";
+  }
+
+  /// Authenticates and decrypts an AES-256-GCM `"v2:"` payload. Returns null on tamper or wrong PIN.
+  static Future<Map<String, dynamic>?> decryptPayload(String payloadStr, String pin) async {
     try {
-      final encrypted = base64Decode(b64Str.trim());
-      final keyBytes = sha256.convert(utf8.encode(pin)).bytes;
+      final trimmed = payloadStr.trim();
+      if (!trimmed.startsWith("v2:")) return null;
+      final combined = base64Decode(trimmed.substring(3));
+      // Minimum length: 12-byte nonce + 16-byte GCM MAC
+      if (combined.length < 28) return null;
 
-      final decrypted = List<int>.generate(
-        encrypted.length,
-        (i) => encrypted[i] ^ keyBytes[i % keyBytes.length],
-      );
+      final nonce = combined.sublist(0, 12);
+      final macBytes = combined.sublist(combined.length - 16);
+      final cipherText = combined.sublist(12, combined.length - 16);
 
-      final rawStr = utf8.decode(decrypted);
-      return jsonDecode(rawStr) as Map<String, dynamic>;
+      final secretKey = await _deriveRoomKey(pin);
+      final secretBox = SecretBox(cipherText, nonce: nonce, mac: Mac(macBytes));
+      final clearBytes = await _aesGcm.decrypt(secretBox, secretKey: secretKey);
+      final decoded = jsonDecode(utf8.decode(clearBytes));
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      return null;
     } catch (_) {
       return null;
     }
   }
 
-  // Derives secure 16-character topic hash from room PIN
+  /// Derives a 16-character topic hash from a room PIN.
   static String getTopicHash(String pin) {
     final cleanPin = pin.trim();
     final fullHash = sha256.convert(utf8.encode("text_talk_$cleanPin")).toString();
     return fullHash.substring(0, 16);
   }
 
-  // Transmits E2EE encrypted packet to cloud relay with HTTP fallback
+  /// Strips path traversal and unsafe characters from incoming file names.
+  static String sanitizeFileName(String fileName) {
+    final stripped = fileName
+        .replaceAll('\\', '/')
+        .split('/')
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '')
+        .trim();
+    if (stripped.isEmpty || stripped == '.' || stripped == '..') {
+      return 'attachment.dat';
+    }
+    return stripped;
+  }
+
+  /// Builds a deduplicated ordered failover list of base relay URLs shared by send & listen.
+  static List<String> buildRelayFailoverUrls(String relayUrl) {
+    final urls = <String>[];
+    void addUnique(String raw) {
+      final normalized = raw.trim().replaceAll(RegExp(r'/+$'), '');
+      if (normalized.isNotEmpty && !urls.contains(normalized)) {
+        urls.add(normalized);
+      }
+    }
+
+    if (relayUrl.trim().isNotEmpty) {
+      addUnique(relayUrl);
+      if (relayUrl.startsWith("https://")) {
+        addUnique(relayUrl.replaceFirst("https://", "http://"));
+      }
+    }
+    addUnique("https://ntfy.sh");
+    addUnique("https://ntfy.envs.net");
+    addUnique("https://ntfy.mstdn.social");
+    return urls;
+  }
+
+  static String _topicEndpoint(String baseRelayUrl, String topic) {
+    if (baseRelayUrl.endsWith("/$topic")) return baseRelayUrl;
+    return "$baseRelayUrl/$topic";
+  }
+
+  /// Transmits an E2EE encrypted packet to cloud relays with consistent failover.
   static Future<bool> sendCloudMessage(String relayUrl, String pin, Map<String, dynamic> packetDict) async {
     try {
       final cleanPin = pin.trim();
-      packetDict.putIfAbsent('client_id', () => myClientId);
+      final payloadMap = Map<String, dynamic>.from(packetDict);
+      payloadMap.putIfAbsent('client_id', () => myClientId);
       final topic = getTopicHash(cleanPin);
-      final encryptedB64 = encryptPayload(packetDict, cleanPin);
+      final encryptedPayload = await encryptPayload(payloadMap, cleanPin);
 
-      final targetUrls = <String>[];
-
-      // 1. User active relay URL (HTTPS & HTTP)
-      if (relayUrl.isNotEmpty) {
-        if (!relayUrl.endsWith("/$topic")) {
-          targetUrls.add("$relayUrl/$topic");
-        } else {
-          targetUrls.add(relayUrl);
-        }
-        if (relayUrl.startsWith("https://")) {
-          targetUrls.add("${relayUrl.replaceFirst("https://", "http://")}/$topic");
-        }
+      if (testRelayBus != null) {
+        testRelayBus!.publish(topic, encryptedPayload);
+        return true;
       }
 
-      // 2. High-availability public relays for nested NAT traversal
-      targetUrls.addAll([
-        "https://ntfy.sh/$topic",
-        "http://ntfy.sh/$topic",
-        "https://ntfy.envs.net/$topic",
-        "http://ntfy.envs.net/$topic",
-        "https://ntfy.mstdn.social/$topic",
-      ]);
-
-      for (final urlStr in targetUrls) {
+      for (final baseUrl in buildRelayFailoverUrls(relayUrl)) {
         try {
-          final url = Uri.parse(urlStr);
+          final url = Uri.parse(_topicEndpoint(baseUrl, topic));
           final response = await http.post(
             url,
             headers: {
               'Content-Type': 'text/plain',
-              'Connection': 'close', // Prevent nested NAT socket pool exhaustion
+              'Connection': 'close',
             },
-            body: encryptedB64,
+            body: encryptedPayload,
           ).timeout(const Duration(seconds: 3));
           if (response.statusCode == 200 || response.statusCode == 201) return true;
         } catch (_) {}
       }
 
       return false;
-    } catch (e) {
+    } catch (_) {
       return false;
     }
   }
 
-  // Streams & polls ntfy relay for new messages (robust on mobile networks & cellular data)
-  static Stream<Map<String, dynamic>> listenCloudMessages(String relayUrl, String pin, String myUserHandle) async* {
-    final topic = getTopicHash(pin);
-    final seenIds = <String>{};
-    final primaryUrl = relayUrl.isNotEmpty ? relayUrl : defaultRelay;
-
-    while (true) {
-      bool streamSuccess = false;
-
-      // 1. Try JSON stream listener on primary relay
-      try {
-        final client = http.Client();
-        final streamUrl = "$primaryUrl/$topic/json?since=10m";
-        final request = http.Request('GET', Uri.parse(streamUrl));
-        final response = await client.send(request).timeout(const Duration(seconds: 10));
-
-        if (response.statusCode == 200) {
-          streamSuccess = true;
-          final stream = response.stream.transform(utf8.decoder).transform(const LineSplitter());
-          await for (final line in stream) {
-            final trimmed = line.trim();
-            if (trimmed.isEmpty) continue;
-            try {
-              final eventJson = jsonDecode(trimmed);
-              if (eventJson is Map<String, dynamic> && eventJson['event'] == 'message') {
-                final msgId = eventJson['id'] ?? '';
-                if (msgId.isNotEmpty && seenIds.contains(msgId)) continue;
-                if (msgId.isNotEmpty) seenIds.add(msgId);
-
-                final rawPayload = eventJson['message'];
-                if (rawPayload != null && rawPayload is String && rawPayload.isNotEmpty) {
-                  final packet = decryptPayload(rawPayload, pin);
-                  if (packet != null) {
-                    final packetClientId = packet['client_id'] ?? '';
-                    final sender = packet['sender'] ?? 'Peer';
-                    if (packetClientId.isNotEmpty) {
-                      if (packetClientId != myClientId) yield packet;
-                    } else if (sender != myUserHandle) {
-                      yield packet;
-                    }
-                  }
-                }
-              }
-            } catch (_) {}
-          }
-        }
-        client.close();
-      } catch (_) {}
-
-      // 2. Poll Fallback on primary relay (Guaranteed over cellular/mobile networks)
-      try {
-        final pollUrl = "$primaryUrl/$topic/json?poll=1&since=5m";
-        final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 4));
-        if (res.statusCode == 200) {
-          final lines = res.body.split('\n');
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (trimmed.isEmpty) continue;
-            try {
-              final eventJson = jsonDecode(trimmed);
-              if (eventJson is Map<String, dynamic> && eventJson['event'] == 'message') {
-                final msgId = eventJson['id'] ?? '';
-                if (msgId.isNotEmpty && seenIds.contains(msgId)) continue;
-                if (msgId.isNotEmpty) seenIds.add(msgId);
-
-                final rawPayload = eventJson['message'];
-                if (rawPayload != null && rawPayload is String && rawPayload.isNotEmpty) {
-                  final packet = decryptPayload(rawPayload, pin);
-                  if (packet != null) {
-                    final packetClientId = packet['client_id'] ?? '';
-                    final sender = packet['sender'] ?? 'Peer';
-                    if (packetClientId.isNotEmpty) {
-                      if (packetClientId != myClientId) yield packet;
-                    } else if (sender != myUserHandle) {
-                      yield packet;
-                    }
-                  }
-                }
-              }
-            } catch (_) {}
-          }
-        }
-      } catch (_) {}
-
-      await Future.delayed(const Duration(milliseconds: 1500));
+  static void _recordSeenId(Set<String> seenIds, String msgId) {
+    if (msgId.isEmpty) return;
+    seenIds.add(msgId);
+    while (seenIds.length > _maxSeenIds) {
+      seenIds.remove(seenIds.first);
     }
   }
 
-  // Creates a lightweight P2P file offer signal packet for HTTP meta stream
+  static Future<Map<String, dynamic>?> _decodeRelayLine(
+    String line,
+    String pin,
+    String myUserHandle,
+    Set<String> seenIds, {
+    String? localClientId,
+  }) async {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final eventJson = jsonDecode(trimmed);
+      if (eventJson is Map<String, dynamic> && eventJson['event'] == 'message') {
+        final msgId = (eventJson['id'] ?? '').toString();
+        if (msgId.isNotEmpty && seenIds.contains(msgId)) return null;
+        _recordSeenId(seenIds, msgId);
+
+        final rawPayload = eventJson['message'];
+        if (rawPayload is String && rawPayload.isNotEmpty) {
+          final packet = await decryptPayload(rawPayload, pin);
+          if (packet != null) {
+            final packetClientId = (packet['client_id'] ?? '').toString();
+            final sender = (packet['sender'] ?? 'Peer').toString();
+            final effectiveClientId = localClientId ?? myClientId;
+            if (packetClientId.isNotEmpty) {
+              if (packetClientId != effectiveClientId) return packet;
+            } else if (sender != myUserHandle) {
+              return packet;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Streams & polls relays for incoming messages using the shared failover list.
+  static Stream<Map<String, dynamic>> listenCloudMessages(
+    String relayUrl,
+    String pin,
+    String myUserHandle, {
+    String? localClientId,
+  }) {
+    final topic = getTopicHash(pin);
+    final seenIds = <String>{};
+    bool cancelled = false;
+    http.Client? activeHttpClient;
+    StreamSubscription<Map<String, dynamic>>? busSub;
+
+    late final StreamController<Map<String, dynamic>> controller;
+    controller = StreamController<Map<String, dynamic>>(
+      onListen: () async {
+        final bus = testRelayBus;
+        if (bus != null) {
+          Future<void> chain = Future.value();
+          void enqueueEvent(Map<String, dynamic> event) {
+            chain = chain.then((_) async {
+              if (cancelled || controller.isClosed) return;
+              final packet = await _decodeRelayLine(
+                jsonEncode(event),
+                pin,
+                myUserHandle,
+                seenIds,
+                localClientId: localClientId,
+              );
+              if (packet != null && !cancelled && !controller.isClosed) {
+                controller.add(packet);
+              }
+            });
+          }
+
+          for (final backlogEvent in bus.poll(topic)) {
+            enqueueEvent(backlogEvent);
+          }
+          busSub = bus.stream(topic).listen(
+            enqueueEvent,
+            onDone: () {
+              if (!controller.isClosed) controller.close();
+            },
+          );
+          return;
+        }
+
+        final relayCandidates = buildRelayFailoverUrls(relayUrl);
+        int relayIndex = 0;
+
+        while (!cancelled && !controller.isClosed) {
+          final activeRelay = relayCandidates[relayIndex % relayCandidates.length];
+          final endpoint = _topicEndpoint(activeRelay, topic);
+          bool relayResponded = false;
+
+          final client = http.Client();
+          activeHttpClient = client;
+          try {
+            final streamUrl = "$endpoint/json?since=10m";
+            final request = http.Request('GET', Uri.parse(streamUrl));
+            final response = await client.send(request).timeout(const Duration(seconds: 10));
+
+            if (response.statusCode == 200 && !cancelled) {
+              relayResponded = true;
+              final stream = response.stream.transform(utf8.decoder).transform(const LineSplitter());
+              await for (final line in stream) {
+                if (cancelled || controller.isClosed) break;
+                final packet = await _decodeRelayLine(
+                  line,
+                  pin,
+                  myUserHandle,
+                  seenIds,
+                  localClientId: localClientId,
+                );
+                if (packet != null && !cancelled && !controller.isClosed) {
+                  controller.add(packet);
+                }
+              }
+            }
+          } catch (_) {
+          } finally {
+            client.close();
+            if (identical(activeHttpClient, client)) {
+              activeHttpClient = null;
+            }
+          }
+
+          if (!relayResponded && !cancelled) {
+            for (int offset = 0; offset < relayCandidates.length; offset++) {
+              if (cancelled || controller.isClosed) break;
+              final fallbackBase = relayCandidates[(relayIndex + offset) % relayCandidates.length];
+              final fallbackEndpoint = _topicEndpoint(fallbackBase, topic);
+              try {
+                final pollUrl = "$fallbackEndpoint/json?poll=1&since=5m";
+                final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 4));
+                if (res.statusCode == 200 && !cancelled) {
+                  relayIndex = (relayIndex + offset) % relayCandidates.length;
+                  relayResponded = true;
+                  for (final line in res.body.split('\n')) {
+                    if (cancelled || controller.isClosed) break;
+                    final packet = await _decodeRelayLine(
+                      line,
+                      pin,
+                      myUserHandle,
+                      seenIds,
+                      localClientId: localClientId,
+                    );
+                    if (packet != null && !cancelled && !controller.isClosed) {
+                      controller.add(packet);
+                    }
+                  }
+                  break;
+                }
+              } catch (_) {}
+            }
+          }
+
+          if (!relayResponded) {
+            relayIndex = (relayIndex + 1) % relayCandidates.length;
+          }
+
+          if (!cancelled) {
+            await Future.delayed(const Duration(milliseconds: 1500));
+          }
+        }
+      },
+      onCancel: () async {
+        cancelled = true;
+        activeHttpClient?.close();
+        activeHttpClient = null;
+        await busSub?.cancel();
+        busSub = null;
+      },
+    );
+
+    return controller.stream;
+  }
+
+  /// Creates a lightweight P2P file offer signal packet for HTTP meta stream.
   static Map<String, dynamic> buildFileOfferPacket({
     required String sender,
     required String fileName,
@@ -384,14 +559,14 @@ class ChatLogic {
       "type": "file_offer",
       "sender": sender,
       "file_id": fileId,
-      "file_name": fileName,
+      "file_name": sanitizeFileName(fileName),
       "file_size": fileSize,
       "p2p_candidates": p2pCandidates,
       "timestamp": DateTime.now().millisecondsSinceEpoch,
     };
   }
 
-  // Creates a lightweight P2P file accept signal packet for HTTP meta stream
+  /// Creates a lightweight P2P file accept signal packet for HTTP meta stream.
   static Map<String, dynamic> buildFileAcceptPacket({
     required String sender,
     required String fileId,
@@ -406,7 +581,7 @@ class ChatLogic {
     };
   }
 
-  // Transmits large files in chunked E2EE slices
+  /// Transmits large files in chunked E2EE slices (via direct P2P sender if connected, else relay).
   static Future<void> sendLargeFileChunks({
     required String relayUrl,
     required String pin,
@@ -414,10 +589,13 @@ class ChatLogic {
     required String fileName,
     required String base64Data,
     required Function(double progress, int current, int total) onProgress,
+    Future<bool> Function(Map<String, dynamic> packet)? directSender,
+    String? fileIdOverride,
   }) async {
-    final fileId = "file_${DateTime.now().millisecondsSinceEpoch}";
+    final fileId = fileIdOverride ?? "file_${DateTime.now().millisecondsSinceEpoch}";
+    final safeName = sanitizeFileName(fileName);
     const chunkSize = 3500;
-    final totalChunks = (base64Data.length / chunkSize).ceil();
+    final totalChunks = base64Data.isEmpty ? 1 : (base64Data.length / chunkSize).ceil();
 
     for (int i = 0; i < totalChunks; i++) {
       final start = i * chunkSize;
@@ -428,63 +606,56 @@ class ChatLogic {
         "type": "file_chunk",
         "sender": sender,
         "file_id": fileId,
-        "file_name": fileName,
+        "file_name": safeName,
         "chunk_idx": i,
         "total_chunks": totalChunks,
         "chunk_data": chunkData,
       };
 
-      await sendCloudMessage(relayUrl, pin, chunkPacket);
+      bool sentDirect = false;
+      if (directSender != null) {
+        sentDirect = await directSender(chunkPacket);
+      }
+      if (!sentDirect) {
+        await sendCloudMessage(relayUrl, pin, chunkPacket);
+        await Future.delayed(const Duration(milliseconds: 80));
+      }
       onProgress((i + 1) / totalChunks, i + 1, totalChunks);
-      await Future.delayed(const Duration(milliseconds: 80));
     }
   }
 
-  // Saves received file bytes directly to Downloads/TextTalk directory
+  /// Saves received file bytes safely to Downloads/TextTalk using a sanitized filename.
   static Future<String> saveReceivedFile(String fileName, String base64Data) async {
     try {
+      final safeName = sanitizeFileName(fileName);
       final bytes = base64Decode(base64Data);
-      Directory? dir;
-      if (Platform.isAndroid) {
-        try {
-          final downloadDir = Directory('/storage/emulated/0/Download/TextTalk');
-          if (!await downloadDir.exists()) {
-            await downloadDir.create(recursive: true);
-          }
-          dir = downloadDir;
-        } catch (_) {
-          dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
-        }
-      } else {
-        dir = await getApplicationDocumentsDirectory();
-      }
-      final file = File("${dir.path}/$fileName");
-      await file.writeAsBytes(bytes);
-      return file.path;
+      return await saveFileBytesImpl(safeName, bytes);
     } catch (_) {
-      try {
-        final fallbackDir = await getApplicationDocumentsDirectory();
-        final file = File("${fallbackDir.path}/$fileName");
-        await file.writeAsBytes(base64Decode(base64Data));
-        return file.path;
-      } catch (_) {
-        return "";
-      }
+      return "";
     }
   }
 
-  // Trigger haptic feedback vibration & audio chirp
+  /// Triggers haptic vibration and audio chirp using a single reusable AudioPlayer.
   static Future<void> triggerHapticChirp() async {
+    if (kIsWeb) return;
     try {
-      if (await Vibration.hasVibrator() ?? false) {
+      if (await Vibration.hasVibrator()) {
         Vibration.vibrate(pattern: [0, 100, 50, 100]);
       }
-      final player = AudioPlayer();
-      await player.play(AssetSource('chirp.mp3'));
+      _sharedAudioPlayer ??= AudioPlayer();
+      await _sharedAudioPlayer!.stop();
+      await _sharedAudioPlayer!.play(AssetSource('chirp.mp3'));
     } catch (_) {}
   }
 
-  // Load user handle and active room PIN
+  /// Disposes cached audio resources.
+  static Future<void> disposeResources() async {
+    try {
+      await _sharedAudioPlayer?.dispose();
+      _sharedAudioPlayer = null;
+    } catch (_) {}
+  }
+
   static Future<Map<String, String>> loadUserConfig() async {
     final prefs = await SharedPreferences.getInstance();
     final handle = prefs.getString(keyHandle) ?? "User";
@@ -492,14 +663,12 @@ class ChatLogic {
     return {"handle": handle, "user_name": handle, "pin": pin, "room_pin": pin};
   }
 
-  // Save user handle and active room PIN
   static Future<void> saveUserConfig(String handle, String pin) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(keyHandle, handle);
     await prefs.setString(keyPin, pin);
   }
 
-  // Load feature toggles
   static Future<Map<String, bool>> loadFeatureToggles() async {
     final prefs = await SharedPreferences.getInstance();
     final walkie = prefs.getBool(keyEnableWalkie) ?? true;
@@ -508,7 +677,6 @@ class ChatLogic {
     };
   }
 
-  // Save feature toggles
   static Future<void> saveFeatureToggles({
     required bool enableWalkie,
   }) async {
@@ -516,45 +684,42 @@ class ChatLogic {
     await prefs.setBool(keyEnableWalkie, enableWalkie);
   }
 
-  // Save individual feature toggle
   static Future<void> saveFeatureToggle(String key, bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(key, value);
   }
 
-  // Load recent room PINs list (filtering out empty/blank PINs)
   static Future<List<Map<String, String>>> loadRecentPeers() async {
     final prefs = await SharedPreferences.getInstance();
-    List<String> list = prefs.getStringList(keyRecentPeers) ?? [];
-    // Sanitize: filter out empty or blank strings
+    final list = prefs.getStringList(keyRecentPeers) ?? [];
     final cleanList = list.where((p) => p.trim().isNotEmpty).toList();
     if (cleanList.length != list.length) {
       await prefs.setStringList(keyRecentPeers, cleanList);
     }
-    return cleanList.map((pin) => {
-      "pin": pin,
-      "room_pin": pin,
-      "alias": "Room $pin",
-      "last_seen": "Saved Session"
-    }).toList();
+    return cleanList
+        .map((pin) => {
+              "pin": pin,
+              "room_pin": pin,
+              "alias": "Room $pin",
+              "last_seen": "Saved Session"
+            })
+        .toList();
   }
 
-  // Save new recent room PIN
   static Future<void> saveRecentPeer(String pin) async {
     final cleanPin = pin.trim();
     if (cleanPin.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
-    List<String> list = prefs.getStringList(keyRecentPeers) ?? [];
+    final list = prefs.getStringList(keyRecentPeers) ?? [];
     list.removeWhere((p) => p.trim() == cleanPin || p.trim().isEmpty);
     list.insert(0, cleanPin);
-    if (list.length > 10) list = list.sublist(0, 10);
+    if (list.length > 10) list.removeRange(10, list.length);
     await prefs.setStringList(keyRecentPeers, list);
   }
 
-  // Delete recent room PIN
   static Future<void> deleteRecentPeer(String pin) async {
     final prefs = await SharedPreferences.getInstance();
-    List<String> list = prefs.getStringList(keyRecentPeers) ?? [];
+    final list = prefs.getStringList(keyRecentPeers) ?? [];
     final target = pin.trim();
     list.removeWhere((p) => p.trim() == target || p.trim().isEmpty);
     await prefs.setStringList(keyRecentPeers, list);

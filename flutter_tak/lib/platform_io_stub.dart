@@ -1,0 +1,32 @@
+import 'dart:typed_data';
+
+/// Web stub for IO HttpOverrides setup.
+void setupHttpOverrides() {}
+
+/// Web stub for raw UDP DNS packet transmission (unsupported in browsers).
+Future<void> sendRawDnsPacketImpl(
+  List<int> packet,
+  String dnsQueryHost,
+  List<String> ipv4Servers,
+  List<String> ipv6Servers,
+) async {}
+
+/// Web stub for DNS lookup probe (unsupported in browsers).
+Future<bool> probeDnsLookupImpl(String host) async => false;
+
+/// Web stub for raw TCP reachability probe (unsupported in browsers).
+Future<bool> testTcpReachabilityImpl(String host, int port) async => false;
+
+/// Web stub for saving received files; returns a virtual path identifier.
+Future<String> saveFileBytesImpl(String safeFileName, Uint8List bytes) async {
+  return "web-memory://$safeFileName";
+}
+
+/// Web stub for reading local file paths.
+Future<Uint8List?> readFileBytesFromPathImpl(String path) async => null;
+
+/// Web stub for writing test reports.
+Future<void> writeReportFileImpl(String path, String contents) async {}
+
+/// Web stub for process exit.
+void exitProcessImpl(int code) {}

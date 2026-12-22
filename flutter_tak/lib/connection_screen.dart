@@ -1,6 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:qr_flutter/qr_flutter.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 import 'chat_logic.dart';
 
 class ConnectionScreen extends StatefulWidget {
@@ -16,7 +14,6 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   final TextEditingController _handleController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
   List<Map<String, String>> _recentPeers = [];
-  bool _enableQr = true;
   String _currentSessionPin = "198091";
 
   String _activeRelayName = "ntfy.sh";
@@ -25,6 +22,13 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   void initState() {
     super.initState();
     _loadSavedData();
+  }
+
+  @override
+  void dispose() {
+    _handleController.dispose();
+    _pinController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadSavedData() async {
@@ -60,6 +64,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     await ChatLogic.saveUserConfig(handle, pin);
     await ChatLogic.saveRecentPeer(pin);
     await refreshRecentPeers();
+    if (!mounted) return;
     widget.onConnect(handle, pin);
   }
 
@@ -75,6 +80,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     await ChatLogic.saveUserConfig(handle, pin);
     await ChatLogic.saveRecentPeer(pin);
     await refreshRecentPeers();
+    if (!mounted) return;
     widget.onConnect(handle, pin);
   }
 
@@ -97,7 +103,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD32F2F)),
             onPressed: () async {
               await ChatLogic.deleteRecentPeer(pin);
-              Navigator.of(ctx).pop();
+              if (ctx.mounted) {
+                Navigator.of(ctx).pop();
+              }
               await refreshRecentPeers();
             },
             child: const Text('Delete'),

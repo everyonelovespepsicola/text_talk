@@ -18,3 +18,26 @@
   ```powershell
   Get-Content -Path "<path_to_log_file>" -Wait -Tail 20
   ```
+
+## Test-Only Build & Internal App Test Harness (`test-only.ps1`)
+- **Purpose:** `test-only.ps1` (at the repository root) runs static analysis (`flutter analyze --no-fatal-infos`), executes `flutter test`, builds a test-instrumented binary compiled with `--dart-define=TEXTTALK_TEST_MODE=true` into `bin/texttalk-test-<platform>/` (never overwriting `bin/texttalk-*-release/`), and runs the app's built-in self-test harness (`TestHarnessSuite`).
+- **Default Windows Test Build + Self-Test:**
+  ```powershell
+  .\test-only.ps1
+  ```
+- **Target Other Platforms (`windows`, `apk`, `web`, `all`):**
+  ```powershell
+  .\test-only.ps1 -Platform web
+  .\test-only.ps1 -Platform apk
+  .\test-only.ps1 -Platform all -BuildMode Release
+  ```
+- **Useful Flags:**
+  - `-SkipAnalyze`: Skip `flutter analyze`.
+  - `-SkipFlutterTest`: Skip `flutter test`.
+  - `-SkipSelfTest`: Build the test binary without running `--auto-test`.
+- **Testing Inside the App:**
+  - Launch `bin\texttalk-test-windows\text_talk_flutter.exe` normally to see the extra `[TEST]` dock tab (`TestHarnessTab`), where you can run the 6 inside-the-app tests interactively, toggle the `InMemoryRelayBus` for offline loopback testing, or open a test chat room.
+  - Run headless automated verification directly against the compiled binary:
+    ```powershell
+    .\bin\texttalk-test-windows\text_talk_flutter.exe --auto-test --report=.\bin\texttalk-test-windows\test_report.txt
+    ```

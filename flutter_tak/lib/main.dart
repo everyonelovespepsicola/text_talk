@@ -1,21 +1,31 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'theme_engine.dart';
 import 'chat_logic.dart';
 import 'connection_screen.dart';
 import 'chat_screen.dart';
 import 'settings_screen.dart';
+import 'platform_io.dart';
+import 'test_harness.dart';
 
-class PermissiveHttpOverrides extends HttpOverrides {
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    return super.createHttpClient(context)
-      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+void main(List<String> args) {
+  WidgetsFlutterBinding.ensureInitialized();
+  setupHttpOverrides();
+  if (kTextTalkTestMode) {
+    final autoTestArg = args.contains('--auto-test') || kTextTalkAutoTest;
+    String reportPath = kTextTalkReportPath;
+    for (final arg in args) {
+      if (arg.startsWith('--report=')) {
+        reportPath = arg.substring('--report='.length);
+      }
+    }
+    if (autoTestArg) {
+      TestHarnessSuite.runHeadlessAndReport(
+        reportPathOverride: reportPath,
+        exitOnComplete: true,
+      );
+      return;
+    }
   }
-}
-
-void main() {
-  HttpOverrides.global = PermissiveHttpOverrides();
   runApp(const TextTalkApp());
 }
 
@@ -37,6 +47,7 @@ class _TextTalkAppState extends State<TextTalkApp> {
 
   Future<void> _loadSavedTheme() async {
     final city = await ChatLogic.loadThemeCity();
+    if (!mounted) return;
     setState(() {
       _activePalette = ThemeEngine.getThemeByName(city);
     });
@@ -87,6 +98,7 @@ class _MainTabShellState extends State<MainTabShell> {
 
   Future<void> _startChatSession(String handle, String pin) async {
     final activeRelay = await ChatLogic.loadActiveRelay();
+    if (!mounted) return;
     setState(() {
       _activeHandle = handle;
       _activeRoomPin = pin;
@@ -150,7 +162,14 @@ class _MainTabShellState extends State<MainTabShell> {
           state?.refreshSavedData();
           setState(() {});
         },
+        onThemeCityChanged: widget.onThemeCityChanged,
       ),
+      if (kTextTalkTestMode)
+        TestHarnessTab(
+          onLaunchLoopbackDemoRoom: () {
+            _startChatSession('TestUser', '324842');
+          },
+        ),
     ];
 
     return Scaffold(
@@ -187,6 +206,14 @@ class _MainTabShellState extends State<MainTabShell> {
                 activeColor: widget.activePalette.primaryAccent,
               ),
             ),
+            if (kTextTalkTestMode)
+              Expanded(
+                child: _buildDockButton(
+                  label: '[TEST]',
+                  index: 3,
+                  activeColor: const Color(0xFF9C27B0),
+                ),
+              ),
           ],
         ),
       ),

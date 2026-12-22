@@ -1,0 +1,133 @@
+<#
+.SYNOPSIS
+    Builds a test-instrumented version of TextTalk (TEXTTALK_TEST_MODE=true)
+    with the internal test harness enabled, runs Flutter static analysis and
+    widget/unit tests, and executes the compiled app's self-test suite.
+#>
+param(
+    [ValidateSet("windows", "apk", "web", "all")]
+    [string]$Platform = "windows",
+
+    [ValidateSet("Debug", "Release")]
+    [string]$BuildMode = "Debug",
+
+    [switch]$SkipAnalyze,
+    [switch]$SkipFlutterTest,
+    [switch]$SkipSelfTest
+)
+
+$ErrorActionPreference = "Stop"
+
+$REPO_ROOT = $PSScriptRoot
+$FLUTTER_DIR = Join-Path $REPO_ROOT "flutter_tak"
+$BIN_OUT = Join-Path $REPO_ROOT "bin"
+$FLUTTER_SDK_DIR = "C:\src\flutter"
+
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host "   TEXTTALK E2EE - TEST-ONLY BUILD & HARNESS      " -ForegroundColor Cyan
+Write-Host "==================================================" -ForegroundColor Cyan
+
+# 1. Resolve Flutter SDK
+if (Test-Path "$FLUTTER_SDK_DIR\bin\flutter.bat") {
+    $env:PATH = "$FLUTTER_SDK_DIR\bin;$env:PATH"
+    Write-Host "[+] Using Flutter SDK at $FLUTTER_SDK_DIR" -ForegroundColor Green
+} elseif (Get-Command "flutter" -ErrorAction SilentlyContinue) {
+    Write-Host "[+] Using Flutter from system PATH" -ForegroundColor Green
+} else {
+    throw "Flutter SDK not found at $FLUTTER_SDK_DIR or on PATH."
+}
+
+Push-Location $FLUTTER_DIR
+try {
+    Write-Host "`n[1/5] Fetching Dart dependencies..." -ForegroundColor Yellow
+    flutter pub get
+    if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed." }
+
+    if (-not $SkipAnalyze) {
+        Write-Host "`n[2/5] Running Flutter static analyzer..." -ForegroundColor Yellow
+        flutter analyze --no-fatal-infos
+        if ($LASTEXITCODE -ne 0) { throw "flutter analyze reported warnings or errors." }
+    } else {
+        Write-Host "`n[2/5] Skipping flutter analyze." -ForegroundColor DarkGray
+    }
+
+    if (-not $SkipFlutterTest) {
+        Write-Host "`n[3/5] Running Flutter unit & widget tests (including internal harness)..." -ForegroundColor Yellow
+        flutter test
+        if ($LASTEXITCODE -ne 0) { throw "flutter test failed." }
+    } else {
+        Write-Host "`n[3/5] Skipping flutter test." -ForegroundColor DarkGray
+    }
+
+    if (-not (Test-Path $BIN_OUT)) {
+        New-Item -ItemType Directory -Path $BIN_OUT -Force | Out-Null
+    }
+
+    $modeFlag = if ($BuildMode -eq "Debug") { "--debug" } else { "--release" }
+    $testDefines = @("--dart-define=TEXTTALK_TEST_MODE=true")
+
+    Write-Host "`n[4/5] Building test-instrumented app ($Platform, $BuildMode, TEXTTALK_TEST_MODE=true)..." -ForegroundColor Yellow
+
+    if ($Platform -eq "windows" -or $Platform -eq "all") {
+        flutter build windows $modeFlag @testDefines
+        if ($LASTEXITCODE -ne 0) { throw "Windows test build failed." }
+
+        $builtWinDir = Join-Path $FLUTTER_DIR "build\windows\x64\runner\$BuildMode"
+        $targetWinDir = Join-Path $BIN_OUT "texttalk-test-windows"
+        if (Test-Path $targetWinDir) { Remove-Item -Path $targetWinDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $targetWinDir -Force | Out-Null
+        Copy-Item -Path "$builtWinDir\*" -Destination $targetWinDir -Recurse -Force
+        Write-Host "    [+] Windows Test Build: $targetWinDir\text_talk_flutter.exe" -ForegroundColor Green
+    }
+
+    if ($Platform -eq "apk" -or $Platform -eq "all") {
+        flutter build apk $modeFlag @testDefines
+        if ($LASTEXITCODE -ne 0) { throw "Android APK test build failed." }
+
+        $apkSubPath = if ($BuildMode -eq "Debug") { "app-debug.apk" } else { "app-release.apk" }
+        $builtApk = Join-Path $FLUTTER_DIR "build\app\outputs\flutter-apk\$apkSubPath"
+        $targetApk = Join-Path $BIN_OUT "texttalk-test-flutter-$($BuildMode.ToLower()).apk"
+        Copy-Item -Path $builtApk -Destination $targetApk -Force
+        Write-Host "    [+] Android Test APK:   $targetApk" -ForegroundColor Green
+    }
+
+    if ($Platform -eq "web" -or $Platform -eq "all") {
+        flutter build web @testDefines
+        if ($LASTEXITCODE -ne 0) { throw "Web test build failed." }
+
+        $builtWebDir = Join-Path $FLUTTER_DIR "build\web"
+        $targetWebDir = Join-Path $BIN_OUT "texttalk-test-web"
+        if (Test-Path $targetWebDir) { Remove-Item -Path $targetWebDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $targetWebDir -Force | Out-Null
+        Copy-Item -Path "$builtWebDir\*" -Destination $targetWebDir -Recurse -Force
+        Write-Host "    [+] Web Test Bundle:    $targetWebDir\index.html" -ForegroundColor Green
+    }
+
+    if (($Platform -eq "windows" -or $Platform -eq "all") -and (-not $SkipSelfTest)) {
+        Write-Host "`n[5/5] Executing compiled test binary inside-app self-test suite..." -ForegroundColor Yellow
+        $exePath = Join-Path $BIN_OUT "texttalk-test-windows\text_talk_flutter.exe"
+        $reportPath = Join-Path $BIN_OUT "texttalk-test-windows\test_report.txt"
+        if (Test-Path $reportPath) { Remove-Item -Path $reportPath -Force }
+
+        $proc = Start-Process -FilePath $exePath -ArgumentList @("--auto-test", "--report=$reportPath") -Wait -PassThru
+        if (Test-Path $reportPath) {
+            Write-Host ""
+            Get-Content -Path $reportPath | ForEach-Object { Write-Host "    $_" }
+        } else {
+            throw "Self-test did not produce report at $reportPath"
+        }
+
+        if ($proc.ExitCode -ne 0) {
+            throw "Compiled app self-test failed with exit code $($proc.ExitCode)."
+        }
+        Write-Host "`n[+] Inside-app self-test suite PASSED!" -ForegroundColor Green
+    } else {
+        Write-Host "`n[5/5] Skipping headless binary self-test." -ForegroundColor DarkGray
+    }
+} finally {
+    Pop-Location
+}
+
+Write-Host "`n==================================================" -ForegroundColor Green
+Write-Host "  test-only.ps1 completed successfully!           " -ForegroundColor Green
+Write-Host "==================================================" -ForegroundColor Green
