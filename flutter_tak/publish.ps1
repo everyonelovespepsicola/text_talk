@@ -152,6 +152,19 @@ if (Test-Path $BUILT_APK) {
 }
 
 if (Test-Path $BUILT_EXE_DIR) {
+    # Stop any running text_talk_flutter.exe launched from bin/ so locked DLLs/icudtl.dat can be overwritten.
+    $runningFromBin = Get-Process -Name "text_talk_flutter" -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and $_.Path.StartsWith($BIN_OUT, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    foreach ($proc in $runningFromBin) {
+        Write-Host "    [!] Stopping running instance from bin/ (PID $($proc.Id))..." -ForegroundColor Yellow
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        $proc.WaitForExit(3000) | Out-Null
+    }
+    if ($runningFromBin) {
+        Start-Sleep -Milliseconds 300
+    }
+
     if (-not (Test-Path $TARGET_EXE_DIR)) { New-Item -ItemType Directory -Path $TARGET_EXE_DIR -Force | Out-Null }
     Copy-Item -Path "$BUILT_EXE_DIR\*" -Destination $TARGET_EXE_DIR -Recurse -Force
 }
