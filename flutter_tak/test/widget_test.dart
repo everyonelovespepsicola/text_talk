@@ -327,4 +327,42 @@ void main() {
     expect(state.debugMessages.length, initialCount);
     expect(find.text('test 1 pc'), findsNothing);
   });
+
+  testWidgets('ChatScreen assigns unique distinct colors to every sender', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Me',
+          roomPin: '324842',
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final state = chatKey.currentState!;
+    final colors = <Color>{
+      state.debugColorForSender('Me', isMe: true),
+      state.debugColorForSender('System'),
+      state.debugColorForSender('User', senderClientId: 'c_1'),
+      state.debugColorForSender('Userjggjhh', senderClientId: 'c_2'),
+      state.debugColorForSender('Userbhgvgh', senderClientId: 'c_3'),
+      state.debugColorForSender('User', senderClientId: 'c_4'), // same name, different client_id
+    };
+
+    for (int i = 5; i <= 20; i++) {
+      colors.add(state.debugColorForSender('Peer$i', senderClientId: 'c_$i'));
+    }
+
+    // All 22 entries (Me, System, plus 20 peers) must have distinct colors.
+    expect(colors.length, 22);
+    // Repeated lookups return the same stable color.
+    expect(
+      state.debugColorForSender('Userjggjhh', senderClientId: 'c_2'),
+      state.debugColorForSender('Userjggjhh', senderClientId: 'c_2'),
+    );
+  });
 }

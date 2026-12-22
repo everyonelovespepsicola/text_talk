@@ -13,6 +13,7 @@ enum MessageStatus { sending, sent, delivered, failed }
 class ChatMessage {
   final String id;
   final String sender;
+  final String? senderClientId;
   String text;
   final bool isMe;
   final bool isFile;
@@ -24,6 +25,7 @@ class ChatMessage {
   ChatMessage({
     String? id,
     required this.sender,
+    this.senderClientId,
     required this.text,
     required this.isMe,
     this.isFile = false,
@@ -85,6 +87,7 @@ class ChatScreenState extends State<ChatScreen> {
   final Map<String, Map<int, Map<String, dynamic>>> _recentSentFileChunks = {};
   final Set<String> _lanPeerClientIds = {};
   final Set<String> _cloudPeerClientIds = {};
+  final Map<String, Color> _assignedSenderColors = {};
 
   void _cacheSentChunk(String fileId, int idx, Map<String, dynamic> pkt) {
     if (!_recentSentFileChunks.containsKey(fileId) && _recentSentFileChunks.length >= 2) {
@@ -378,7 +381,15 @@ class ChatScreenState extends State<ChatScreen> {
       }
     } else if (type == 'text') {
       final text = packet['text'] ?? '';
-      _addMessage(ChatMessage(sender: sender, text: text, isMe: false, status: MessageStatus.delivered));
+      _addMessage(
+        ChatMessage(
+          sender: sender,
+          senderClientId: senderClientId.isNotEmpty ? senderClientId : null,
+          text: text,
+          isMe: false,
+          status: MessageStatus.delivered,
+        ),
+      );
     } else if (type == 'file_offer') {
       final fileId = packet['file_id'] ?? '';
       final name = ChatLogic.sanitizeFileName((packet['file_name'] ?? 'attachment.dat').toString());
@@ -387,6 +398,7 @@ class ChatScreenState extends State<ChatScreen> {
 
       final offerMsg = ChatMessage(
         sender: sender,
+        senderClientId: senderClientId.isNotEmpty ? senderClientId : null,
         text: "📥 P2P File Offer: $name (${(size / 1024).toStringAsFixed(1)} KB). Establishing direct P2P highway...",
         isMe: false,
         isFile: true,
@@ -472,6 +484,7 @@ class ChatScreenState extends State<ChatScreen> {
       if (!_incomingMsgMap.containsKey(fileId)) {
         final rxMsg = ChatMessage(
           sender: sender,
+          senderClientId: senderClientId.isNotEmpty ? senderClientId : null,
           text: "📥 Receiving $name ($percent%) [Chunk $currentReceived/$total]",
           isMe: false,
           isFile: true,
@@ -552,6 +565,7 @@ class ChatScreenState extends State<ChatScreen> {
         _addMessage(
           ChatMessage(
             sender: sender,
+            senderClientId: senderClientId.isNotEmpty ? senderClientId : null,
             text: savedPath.isNotEmpty
                 ? "📎 Received & saved file to Downloads/TextTalk/\n$name"
                 : "📎 Received file: $name",
@@ -882,20 +896,74 @@ class ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  Color _getSenderBubbleColor(String sender, bool isMe) {
+  static const List<Color> _peerPalette = [
+    Color(0xFF1B5E20), // Forest Emerald
+    Color(0xFFD84315), // Burnt Orange
+    Color(0xFF6A1B9A), // Royal Violet
+    Color(0xFFAD1457), // Crimson Rose
+    Color(0xFF827717), // Olive Gold
+    Color(0xFF283593), // Deep Indigo
+    Color(0xFF6D4C41), // Warm Espresso
+    Color(0xFF00695C), // Pine Jade
+    Color(0xFFC62828), // Brick Red
+    Color(0xFF4527A0), // Deep Plum
+    Color(0xFF558B2F), // Moss Green
+    Color(0xFFEF6C00), // Amber Rust
+    Color(0xFF880E4F), // Burgundy
+    Color(0xFF37474F), // Steel Slate
+  ];
+
+  int _fnv1aHash(String input) {
+    var hash = 0x811c9dc5;
+    for (final unit in input.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash;
+  }
+
+  /// Exposes per-sender bubble color resolution for tests and UI rendering.
+  Color debugColorForSender(String sender, {bool isMe = false, String? senderClientId}) {
+    return _getSenderBubbleColor(sender, isMe, senderClientId: senderClientId);
+  }
+
+  Color _getSenderBubbleColor(String sender, bool isMe, {String? senderClientId}) {
     if (isMe) return const Color(0xFF1E6091);
-    
-    final palette = [
-      const Color(0xFF1B5E20), // Emerald
-      const Color(0xFFE65100), // Terracotta
-      const Color(0xFF4A148C), // Violet
-      const Color(0xFF006064), // Teal
-      const Color(0xFF880E4F), // Crimson Rose
-      const Color(0xFF827717), // Olive Gold
-      const Color(0xFF1A237E), // Deep Indigo
-    ];
-    final hash = sender.hashCode.abs();
-    return palette[hash % palette.length];
+    if (sender == 'System') return const Color(0xFF006064);
+
+    final key = (senderClientId != null && senderClientId.isNotEmpty)
+        ? senderClientId
+        : sender;
+    final existing = _assignedSenderColors[key];
+    if (existing != null) return existing;
+
+    final startIdx = _fnv1aHash(key) % _peerPalette.length;
+    Color? chosen;
+    for (int offset = 0; offset < _peerPalette.length; offset++) {
+      final candidate = _peerPalette[(startIdx + offset) % _peerPalette.length];
+      if (!_assignedSenderColors.values.contains(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+
+    // Beyond 14 peers in one room, generate distinct dark-mode HSL colors avoiding blue/teal.
+    if (chosen == null) {
+      var step = _assignedSenderColors.length + 1;
+      while (true) {
+        final hue = (step * 137.508) % 360.0;
+        step++;
+        if (hue >= 175 && hue <= 220) continue;
+        final candidate = HSLColor.fromAHSL(1.0, hue, 0.65, 0.28).toColor();
+        if (!_assignedSenderColors.values.contains(candidate)) {
+          chosen = candidate;
+          break;
+        }
+      }
+    }
+
+    _assignedSenderColors[key] = chosen;
+    return chosen;
   }
 
   @override
@@ -917,7 +985,9 @@ class ChatScreenState extends State<ChatScreen> {
             Text(
               _connectionStatusText,
               style: TextStyle(
-                color: _connectionStatusText.contains("DIRECT") ? const Color(0xFF00FF66) : const Color(0xFF4CAF50),
+                color: (_connectionStatusText.contains("DIRECT") || _connectionStatusText.contains("LAN"))
+                    ? const Color(0xFF00FF66)
+                    : const Color(0xFF4CAF50),
                 fontSize: 10,
                 fontWeight: FontWeight.bold,
               ),
@@ -949,7 +1019,11 @@ class ChatScreenState extends State<ChatScreen> {
                 itemCount: _messages.length,
                 itemBuilder: (ctx, idx) {
                   final msg = _messages[idx];
-                  final bubbleColor = _getSenderBubbleColor(msg.sender, msg.isMe);
+                  final bubbleColor = _getSenderBubbleColor(
+                    msg.sender,
+                    msg.isMe,
+                    senderClientId: msg.senderClientId,
+                  );
                   final canOpenFile = msg.isFile && (msg.filePath?.isNotEmpty ?? false);
 
                   return Align(
