@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:text_talk_flutter/main.dart';
+import 'package:text_talk_flutter/chat_logic.dart';
 import 'package:text_talk_flutter/chat_screen.dart';
+import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
 void main() {
@@ -99,5 +101,14 @@ void main() {
     }
 
     expect(find.textContaining('Results: 6 / 6 Passed'), findsOneWidget);
+  });
+
+  testWidgets('DNS Stealth is dormant and hidden in SettingsScreen', (WidgetTester tester) async {
+    expect(ChatLogic.enableDnsStealthMode, isFalse);
+    expect(await ChatLogic.sendDnsMessage('123456', {'type': 'text', 'text': 'hi'}), isFalse);
+
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pump();
+    expect(find.textContaining('DNS Stealth'), findsNothing);
   });
 }

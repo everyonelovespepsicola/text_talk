@@ -119,7 +119,8 @@ class ChatScreenState extends State<ChatScreen> {
     if (mounted) {
       setState(() {
         if (!_p2pSocketEngine.isDirectConnected) {
-          if (env == NetworkEnvironment.dnsStealth) {
+          // NOTE: DNS Stealth Mode is dormant (disconnected from Auto probe).
+          if (ChatLogic.enableDnsStealthMode && env == NetworkEnvironment.dnsStealth) {
             _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
           } else {
             _connectionStatusText = "🌐 E2EE CLOUD RELAY";
@@ -466,8 +467,8 @@ class ChatScreenState extends State<ChatScreen> {
     if (!sentDirect && widget.enableNetwork) {
       bool success = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
 
-      // If HTTP cloud transmission failed or got blocked by captive wall, attempt DNS Stealth Mode
-      if (!success) {
+      // NOTE: DNS Stealth Mode is dormant and disconnected from Auto fallback.
+      if (!success && ChatLogic.enableDnsStealthMode) {
         success = await ChatLogic.sendDnsMessage(widget.roomPin, packet);
         if (success && mounted) {
           setState(() {

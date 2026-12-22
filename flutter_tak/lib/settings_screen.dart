@@ -73,7 +73,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (val == "Auto") {
       ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
     } else if (val == "DNS") {
-      ChatLogic.activeEnvironment = NetworkEnvironment.dnsStealth;
+      // Dormant: DNS Stealth is hidden/disconnected unless enableDnsStealthMode is enabled.
+      ChatLogic.activeEnvironment = ChatLogic.enableDnsStealthMode
+          ? NetworkEnvironment.dnsStealth
+          : NetworkEnvironment.cloudHttp;
     } else if (val == "Local Wi-Fi") {
       ChatLogic.activeEnvironment = NetworkEnvironment.localWifi;
     } else if (val == "HTTP") {
@@ -316,16 +319,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             groupValue: _selectedNetworkMode,
                             onChanged: _onNetworkModeChanged,
                           ),
-                          RadioListTile<String>(
-                            dense: true,
-                            activeColor: const Color(0xFF00FF66),
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('🛡️ DNS Stealth (Captive Portal / Unpaid Wi-Fi)', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            subtitle: const Text('UDP Port 53 query signaling for hotel/Xfinity bypass', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
-                            value: 'DNS',
-                            groupValue: _selectedNetworkMode,
-                            onChanged: _onNetworkModeChanged,
-                          ),
+                          // NOTE (Dormant): DNS Stealth UI option is hidden while enableDnsStealthMode is false.
+                          if (ChatLogic.enableDnsStealthMode)
+                            RadioListTile<String>(
+                              dense: true,
+                              activeColor: const Color(0xFF00FF66),
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('🛡️ DNS Stealth (Captive Portal / Unpaid Wi-Fi)', style: TextStyle(color: Colors.white, fontSize: 13)),
+                              subtitle: const Text('UDP Port 53 query signaling for hotel/Xfinity bypass', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                              value: 'DNS',
+                              groupValue: _selectedNetworkMode,
+                              onChanged: _onNetworkModeChanged,
+                            ),
                           RadioListTile<String>(
                             dense: true,
                             activeColor: const Color(0xFFFFB74D),

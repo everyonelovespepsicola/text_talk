@@ -1,6 +1,10 @@
 # ==================================================
 # TEXTTALK E2EE - FLUTTER AUTOMATED BUILD ORCHESTRATOR
 # ==================================================
+param(
+    [string]$VersionChoice = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 Write-Host "==================================================" -ForegroundColor Cyan
@@ -11,6 +15,78 @@ Write-Host ""
 $SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $FLUTTER_SDK_DIR = "C:\src\flutter"
 $BIN_OUT = Join-Path (Split-Path -Parent $SCRIPT_DIR) "bin"
+$PUBSPEC_PATH = Join-Path $SCRIPT_DIR "pubspec.yaml"
+$LOCAL_PROPS_PATH = Join-Path $SCRIPT_DIR "android\local.properties"
+
+# 0. Interactive Version Update Prompt
+$pubspecContent = Get-Content -Path $PUBSPEC_PATH -Raw
+if ($pubspecContent -notmatch '(?m)^version:\s*(\d+)\.(\d+)\.(\d+)\+(\d+)\s*$') {
+    throw "Could not parse 'version: X.Y.Z+B' in $PUBSPEC_PATH"
+}
+$verMajor = [int]$Matches[1]
+$verMinor = [int]$Matches[2]
+$verPatch = [int]$Matches[3]
+$verBuild = [int]$Matches[4]
+$currentVersionStr = "$verMajor.$verMinor.$verPatch+$verBuild"
+$APP_VERSION = "$verMajor.$verMinor.$verPatch"
+$APP_BUILD = $verBuild
+
+Write-Host "Would you like to update versions? (Current: $currentVersionStr)" -ForegroundColor Yellow
+Write-Host "  [1] Incremental (Patch): $currentVersionStr -> $verMajor.$verMinor.$($verPatch + 1)+$($verBuild + 1)"
+Write-Host "  [2] Minor:               $currentVersionStr -> $verMajor.$($verMinor + 1).0+$($verBuild + 1)"
+Write-Host "  [3] Major:               $currentVersionStr -> $($verMajor + 1).0.0+$($verBuild + 1)"
+Write-Host "  [Enter] No version update (keep $currentVersionStr)"
+Write-Host ""
+
+$choice = $VersionChoice.Trim()
+if ([string]::IsNullOrEmpty($VersionChoice)) {
+    while ($true) {
+        $inputVal = Read-Host "Select 1-3 or press Enter to skip"
+        $trimmed = if ($null -eq $inputVal) { "" } else { $inputVal.Trim() }
+        if ($trimmed -eq "" -or $trimmed -eq "1" -or $trimmed -eq "2" -or $trimmed -eq "3") {
+            $choice = $trimmed
+            break
+        }
+        Write-Host "Invalid choice '$trimmed'. Enter 1, 2, 3, or press Enter to keep $currentVersionStr." -ForegroundColor Red
+    }
+}
+
+if ($choice -eq "1") {
+    $verPatch += 1
+    $verBuild += 1
+} elseif ($choice -eq "2") {
+    $verMinor += 1
+    $verPatch = 0
+    $verBuild += 1
+} elseif ($choice -eq "3") {
+    $verMajor += 1
+    $verMinor = 0
+    $verPatch = 0
+    $verBuild += 1
+}
+
+if ($choice -in @("1", "2", "3")) {
+    $APP_VERSION = "$verMajor.$verMinor.$verPatch"
+    $APP_BUILD = $verBuild
+    $newVersionStr = "$APP_VERSION+$APP_BUILD"
+    $updatedPubspec = [regex]::Replace(
+        $pubspecContent,
+        '(?m)^version:\s*\d+\.\d+\.\d+\+\d+\s*$',
+        "version: $newVersionStr"
+    )
+    Set-Content -Path $PUBSPEC_PATH -Value $updatedPubspec -NoNewline
+
+    if (Test-Path $LOCAL_PROPS_PATH) {
+        $localProps = Get-Content -Path $LOCAL_PROPS_PATH -Raw
+        $localProps = [regex]::Replace($localProps, '(?m)^flutter\.versionName=.*$', "flutter.versionName=$APP_VERSION")
+        $localProps = [regex]::Replace($localProps, '(?m)^flutter\.versionCode=.*$', "flutter.versionCode=$APP_BUILD")
+        Set-Content -Path $LOCAL_PROPS_PATH -Value $localProps -NoNewline
+    }
+    Write-Host "    [+] Updated version to $newVersionStr in pubspec.yaml (and android/local.properties)." -ForegroundColor Green
+} else {
+    Write-Host "    [-] No version update applied. Keeping $currentVersionStr." -ForegroundColor DarkGray
+}
+Write-Host ""
 
 # 1. Resolve Flutter SDK Environment
 Write-Host "[1/5] Resolving Flutter SDK Environment..." -ForegroundColor Yellow
@@ -63,7 +139,7 @@ flutter build web
 if (-not (Test-Path $BIN_OUT)) { New-Item -ItemType Directory -Path $BIN_OUT -Force }
 
 $BUILT_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-debug.apk"
-$TARGET_APK = "$BIN_OUT\texttalk-1.0.4-flutter-debug.apk"
+$TARGET_APK = "$BIN_OUT\texttalk-$APP_VERSION-flutter-debug.apk"
 
 $BUILT_EXE_DIR = "$SCRIPT_DIR\build\windows\x64\runner\Release"
 $TARGET_EXE_DIR = "$BIN_OUT\texttalk-windows-release"

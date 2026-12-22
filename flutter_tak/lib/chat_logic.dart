@@ -76,6 +76,14 @@ class ChatLogic {
   static const int _maxSeenIds = 500;
 
   static NetworkEnvironment activeEnvironment = NetworkEnvironment.cloudHttp;
+
+  /// NOTE (Dormant Feature): DNS Stealth Mode is intentionally disabled and disconnected
+  /// from Auto mode / Settings UI. Public `ntfy.sh` does not run an authoritative DNS
+  /// bridge on `*.dns.ntfy.sh`, `base64Url(...).toLowerCase()` breaks case-sensitive
+  /// decoding, and there is no DNS TXT receive path yet. Kept dormant here for future
+  /// use with a self-hosted VPS authoritative DNS (`NS`) relay and Base32 + TXT polling.
+  static bool enableDnsStealthMode = false;
+
   static InMemoryRelayBus? testRelayBus;
 
   static final AesGcm _aesGcm = AesGcm.with256bits();
@@ -106,7 +114,8 @@ class ChatLogic {
       }
     } catch (_) {}
 
-    if (!kIsWeb) {
+    // Dormant DNS Stealth probe: disconnected from Auto unless enableDnsStealthMode is enabled.
+    if (enableDnsStealthMode && !kIsWeb) {
       try {
         await _sendRawDnsPacket("one.one.one.one");
         final ok = await probeDnsLookupImpl("one.one.one.one");
@@ -170,9 +179,9 @@ class ChatLogic {
     );
   }
 
-  /// Transmits an E2EE packet via DNS subdomain queries (captive portal bypass).
+  /// Dormant E2EE DNS subdomain transmitter (disabled while enableDnsStealthMode is false).
   static Future<bool> sendDnsMessage(String pin, Map<String, dynamic> packetDict) async {
-    if (kIsWeb) return false;
+    if (!enableDnsStealthMode || kIsWeb) return false;
     try {
       final cleanPin = pin.trim();
       packetDict.putIfAbsent('client_id', () => myClientId);
