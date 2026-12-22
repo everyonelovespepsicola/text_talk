@@ -37,6 +37,7 @@ class TestHarnessSuite {
     results.add(await _runCase('in_memory_relay_two_peer_exchange', _testInMemoryRelay));
     results.add(await _runCase('loopback_p2p_tcp_socket_handshake', _testLoopbackTcpP2p));
     results.add(await _runCase('chunked_file_transfer_reassembly', _testChunkedFileTransfer));
+    results.add(await _runCase('cloud_attachment_single_request_roundtrip', _testCloudAttachmentRoundtrip));
     return results;
   }
 
@@ -271,6 +272,57 @@ class TestHarnessSuite {
         throw StateError('Reassembled payload did not match original bytes');
       }
       return 'Transferred & reassembled $expectedTotal encrypted chunks (${originalB64.length} B64 chars)';
+    } finally {
+      bus.clear();
+      ChatLogic.testRelayBus = prevBus;
+    }
+  }
+
+  static Future<String> _testCloudAttachmentRoundtrip() async {
+    final prevBus = ChatLogic.testRelayBus;
+    final bus = InMemoryRelayBus();
+    ChatLogic.testRelayBus = bus;
+    try {
+      const pin = '554433';
+      final sampleBytes = List<int>.generate(4096, (i) => i % 256);
+      final sampleB64 = base64Encode(sampleBytes);
+      final received = Completer<Map<String, dynamic>>();
+
+      final sub = ChatLogic.listenCloudMessages(
+        ChatLogic.defaultRelay,
+        pin,
+        'Receiver',
+        localClientId: 'rx_att_client',
+      ).listen((pkt) {
+        if (pkt['type'] == 'file' && !received.isCompleted) {
+          received.complete(pkt);
+        }
+      });
+
+      await Future.delayed(const Duration(milliseconds: 20));
+      final ok = await ChatLogic.sendCloudAttachment(
+        relayUrl: ChatLogic.defaultRelay,
+        pin: pin,
+        fileIdHint: 'att_test_1',
+        packetDict: {
+          'type': 'file',
+          'sender': 'Sender',
+          'file_id': 'att_test_1',
+          'file_name': 'sample.bin',
+          'file_data': sampleB64,
+          'client_id': 'tx_att_client',
+        },
+      );
+      if (!ok) {
+        throw StateError('sendCloudAttachment returned false');
+      }
+
+      final pkt = await received.future.timeout(const Duration(seconds: 3));
+      await sub.cancel();
+      if (pkt['file_data'] != sampleB64 || pkt['file_name'] != 'sample.bin') {
+        throw StateError('Attachment payload mismatch');
+      }
+      return 'Delivered & decrypted single-request E2EE attachment (${sampleB64.length} B64 chars)';
     } finally {
       bus.clear();
       ChatLogic.testRelayBus = prevBus;

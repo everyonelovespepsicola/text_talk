@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:text_talk_flutter/main.dart';
 import 'package:text_talk_flutter/chat_logic.dart';
 import 'package:text_talk_flutter/chat_screen.dart';
+import 'package:text_talk_flutter/rtc_p2p_engine.dart';
 import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
@@ -80,7 +81,7 @@ void main() {
 
   test('Internal TestHarnessSuite passes all self-tests', () async {
     final results = await TestHarnessSuite.runAll();
-    expect(results.length, 6);
+    expect(results.length, 7);
     for (final r in results) {
       // ignore: avoid_print
       print('  -> ${r.toReportLine()}');
@@ -99,10 +100,10 @@ void main() {
     for (int i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
-      if (find.textContaining('Results: 6 / 6 Passed').evaluate().isNotEmpty) break;
+      if (find.textContaining('Results: 7 / 7 Passed').evaluate().isNotEmpty) break;
     }
 
-    expect(find.textContaining('Results: 6 / 6 Passed'), findsOneWidget);
+    expect(find.textContaining('Results: 7 / 7 Passed'), findsOneWidget);
   });
 
   testWidgets('DNS Stealth is dormant and hidden in SettingsScreen', (WidgetTester tester) async {
@@ -195,5 +196,60 @@ void main() {
     });
     await tester.pump();
     expect(find.text('Tap to open in folder'), findsOneWidget);
+  });
+
+  test('sendLargeFileChunks switches to directSenderProvider mid-transfer', () async {
+    final prevBus = ChatLogic.testRelayBus;
+    final bus = InMemoryRelayBus();
+    ChatLogic.testRelayBus = bus;
+    try {
+      final directPackets = <Map<String, dynamic>>[];
+      bool directReady = false;
+      final b64 = base64Encode(List<int>.generate(6000, (i) => i % 256));
+
+      final ok = await ChatLogic.sendLargeFileChunks(
+        relayUrl: ChatLogic.defaultRelay,
+        pin: '667788',
+        sender: 'Alice',
+        fileName: 'mid_switch.bin',
+        base64Data: b64,
+        directSenderProvider: () {
+          if (!directReady) return null;
+          return (pkt) async {
+            directPackets.add(pkt);
+            return true;
+          };
+        },
+        onProgress: (_, current, __) {
+          if (current >= 1) {
+            directReady = true;
+          }
+        },
+      );
+      expect(ok, isTrue);
+      expect(directPackets.isNotEmpty, isTrue);
+    } finally {
+      bus.clear();
+      ChatLogic.testRelayBus = prevBus;
+    }
+  });
+
+  test('RtcP2pEngine polite peer emits rtc_hello without throwing when peer seen', () async {
+    final sentSignals = <Map<String, dynamic>>[];
+    final rtc = RtcP2pEngine(
+      localClientId: 'client_z',
+      myHandle: 'Bob',
+      sendSignal: (pkt) async {
+        sentSignals.add(pkt);
+        return true;
+      },
+    );
+
+    await rtc.onPeerSeen('client_a');
+    expect(sentSignals.length, 1);
+    expect(sentSignals.first['type'], 'rtc_hello');
+    expect(sentSignals.first['target_id'], 'client_a');
+    expect(await rtc.handleSignalPacket({'type': 'text', 'client_id': 'client_a'}), isFalse);
+    await rtc.dispose();
   });
 }

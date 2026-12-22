@@ -18,10 +18,12 @@ enum NetworkEnvironment {
 class InMemoryRelayBus {
   final Map<String, List<Map<String, dynamic>>> _topics = {};
   final Map<String, StreamController<Map<String, dynamic>>> _controllers = {};
+  final Map<String, String> _attachments = {};
   int _seq = 0;
 
   void clear() {
     _topics.clear();
+    _attachments.clear();
     for (final c in _controllers.values) {
       c.close();
     }
@@ -35,6 +37,29 @@ class InMemoryRelayBus {
       'event': 'message',
       'message': encryptedPayload,
     };
+    _pushEvent(topic, event);
+  }
+
+  void publishAttachment(String topic, String fileName, String encryptedPayload) {
+    final id = 'mem_${++_seq}';
+    final memUrl = 'mem://$id';
+    _attachments[memUrl] = encryptedPayload;
+    final event = <String, dynamic>{
+      'id': id,
+      'event': 'message',
+      'message': 'You received a file: $fileName',
+      'attachment': {
+        'name': fileName,
+        'url': memUrl,
+        'size': utf8.encode(encryptedPayload).length,
+      },
+    };
+    _pushEvent(topic, event);
+  }
+
+  String? getAttachment(String url) => _attachments[url];
+
+  void _pushEvent(String topic, Map<String, dynamic> event) {
     final list = _topics.putIfAbsent(topic, () => []);
     list.add(event);
     if (list.length > 500) {
@@ -336,6 +361,41 @@ class ChatLogic {
     return "$baseRelayUrl/$topic";
   }
 
+  static Future<bool> _postToSingleRelay(
+    String baseUrl,
+    String topic,
+    String encryptedPayload, {
+    int timeoutSeconds = 3,
+  }) async {
+    try {
+      final url = Uri.parse(_topicEndpoint(baseUrl, topic));
+      final response = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'text/plain',
+          'Connection': 'close',
+        },
+        body: encryptedPayload,
+      ).timeout(Duration(seconds: timeoutSeconds));
+      if (response.statusCode == 200 || response.statusCode == 201) return true;
+      if (response.statusCode == 429) {
+        final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 2;
+        final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
+        await Future.delayed(Duration(milliseconds: waitMs));
+        final retryRes = await http.post(
+          url,
+          headers: {
+            'Content-Type': 'text/plain',
+            'Connection': 'close',
+          },
+          body: encryptedPayload,
+        ).timeout(Duration(seconds: timeoutSeconds + 1));
+        if (retryRes.statusCode == 200 || retryRes.statusCode == 201) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /// Transmits an E2EE encrypted packet to cloud relays with consistent failover.
   static Future<bool> sendCloudMessage(String relayUrl, String pin, Map<String, dynamic> packetDict) async {
     try {
@@ -351,34 +411,81 @@ class ChatLogic {
       }
 
       for (final baseUrl in buildRelayFailoverUrls(relayUrl)) {
-        try {
-          final url = Uri.parse(_topicEndpoint(baseUrl, topic));
-          final response = await http.post(
-            url,
-            headers: {
-              'Content-Type': 'text/plain',
-              'Connection': 'close',
-            },
-            body: encryptedPayload,
-          ).timeout(const Duration(seconds: 3));
-          if (response.statusCode == 200 || response.statusCode == 201) return true;
-          if (response.statusCode == 429) {
-            final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 2;
-            final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
-            await Future.delayed(Duration(milliseconds: waitMs));
-            final retryRes = await http.post(
-              url,
-              headers: {
-                'Content-Type': 'text/plain',
-                'Connection': 'close',
-              },
-              body: encryptedPayload,
-            ).timeout(const Duration(seconds: 4));
-            if (retryRes.statusCode == 200 || retryRes.statusCode == 201) return true;
-          }
-        } catch (_) {}
+        if (await _postToSingleRelay(baseUrl, topic, encryptedPayload)) {
+          return true;
+        }
       }
 
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _isPublicNtfyRelay(String baseUrl) {
+    final lower = baseUrl.toLowerCase();
+    return lower.contains('ntfy.sh') ||
+        lower.contains('ntfy.de') ||
+        lower.contains('ntfy.envs.net') ||
+        lower.contains('ntfy.mstdn.social') ||
+        lower.contains('ntfy.tchncs.de');
+  }
+
+  /// Uploads an E2EE encrypted file packet as a single ntfy attachment (up to 2 MB on public ntfy).
+  /// Returns true if uploaded in one request, or false if too large / rejected so caller can fall back to chunks.
+  static Future<bool> sendCloudAttachment({
+    required String relayUrl,
+    required String pin,
+    required Map<String, dynamic> packetDict,
+    String? fileIdHint,
+  }) async {
+    try {
+      final cleanPin = pin.trim();
+      final payloadMap = Map<String, dynamic>.from(packetDict);
+      payloadMap.putIfAbsent('client_id', () => myClientId);
+      final topic = getTopicHash(cleanPin);
+      final encryptedPayload = await encryptPayload(payloadMap, cleanPin);
+      final encryptedBytes = utf8.encode(encryptedPayload);
+
+      final targetBase = buildRelayFailoverUrls(relayUrl).first;
+      final maxBytes = _isPublicNtfyRelay(targetBase) ? 1950 * 1024 : 14 * 1024 * 1024;
+      if (encryptedBytes.length > maxBytes) {
+        return false;
+      }
+
+      final attName = '${fileIdHint ?? "file_${DateTime.now().millisecondsSinceEpoch}"}.ttenc';
+      if (testRelayBus != null) {
+        testRelayBus!.publishAttachment(topic, attName, encryptedPayload);
+        return true;
+      }
+
+      final url = Uri.parse(_topicEndpoint(targetBase, topic));
+      final res = await http.put(
+        url,
+        headers: {
+          'Filename': attName,
+          'Title': 'ttenc',
+          'Connection': 'close',
+        },
+        body: encryptedBytes,
+      ).timeout(const Duration(seconds: 25));
+
+      if (res.statusCode == 200 || res.statusCode == 201) return true;
+      if (res.statusCode == 429) {
+        final retryAfterSec = int.tryParse(res.headers['retry-after'] ?? '') ?? 2;
+        final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
+        await Future.delayed(Duration(milliseconds: waitMs));
+        final retryRes = await http.put(
+          url,
+          headers: {
+            'Filename': attName,
+            'Title': 'ttenc',
+            'Connection': 'close',
+          },
+          body: encryptedBytes,
+        ).timeout(const Duration(seconds: 25));
+        if (retryRes.statusCode == 200 || retryRes.statusCode == 201) return true;
+      }
       return false;
     } catch (_) {
       return false;
@@ -409,18 +516,41 @@ class ChatLogic {
         if (msgId.isNotEmpty && seenIds.contains(msgId)) return null;
         _recordSeenId(seenIds, msgId);
 
+        Map<String, dynamic>? packet;
         final rawPayload = eventJson['message'];
         if (rawPayload is String && rawPayload.isNotEmpty) {
-          final packet = await decryptPayload(rawPayload, pin);
-          if (packet != null) {
-            final packetClientId = (packet['client_id'] ?? '').toString();
-            final sender = (packet['sender'] ?? 'Peer').toString();
-            final effectiveClientId = localClientId ?? myClientId;
-            if (packetClientId.isNotEmpty) {
-              if (packetClientId != effectiveClientId) return packet;
-            } else if (sender != myUserHandle) {
-              return packet;
+          packet = await decryptPayload(rawPayload, pin);
+        }
+
+        if (packet == null && eventJson['attachment'] is Map<String, dynamic>) {
+          final attachment = eventJson['attachment'] as Map<String, dynamic>;
+          final attUrl = (attachment['url'] ?? '').toString().trim();
+          if (attUrl.isNotEmpty) {
+            String? attBlob;
+            if (attUrl.startsWith('mem://') && testRelayBus != null) {
+              attBlob = testRelayBus!.getAttachment(attUrl);
+            } else {
+              try {
+                final attRes = await http.get(Uri.parse(attUrl)).timeout(const Duration(seconds: 25));
+                if (attRes.statusCode == 200) {
+                  attBlob = utf8.decode(attRes.bodyBytes);
+                }
+              } catch (_) {}
             }
+            if (attBlob != null && attBlob.isNotEmpty) {
+              packet = await decryptPayload(attBlob, pin);
+            }
+          }
+        }
+
+        if (packet != null) {
+          final packetClientId = (packet['client_id'] ?? '').toString();
+          final sender = (packet['sender'] ?? 'Peer').toString();
+          final effectiveClientId = localClientId ?? myClientId;
+          if (packetClientId.isNotEmpty) {
+            if (packetClientId != effectiveClientId) return packet;
+          } else if (sender != myUserHandle) {
+            return packet;
           }
         }
       }
@@ -600,7 +730,7 @@ class ChatLogic {
     };
   }
 
-  /// Transmits large files in chunked E2EE slices (via direct P2P sender if connected, else relay).
+  /// Transmits large files in chunked E2EE slices (via direct P2P sender if connected, else pinned relay).
   /// Returns true if all chunks succeeded, or false if any chunk failed after retries.
   static Future<bool> sendLargeFileChunks({
     required String relayUrl,
@@ -610,13 +740,22 @@ class ChatLogic {
     required String base64Data,
     required Function(double progress, int current, int total) onProgress,
     Future<bool> Function(Map<String, dynamic> packet)? directSender,
+    Future<bool> Function(Map<String, dynamic> packet)? Function()? directSenderProvider,
     String? fileIdOverride,
+    int directChunkSize = 16384,
+    int cloudChunkSize = 2200,
+    void Function(int chunkIdx, Map<String, dynamic> packet)? onChunkBuilt,
   }) async {
     final fileId = fileIdOverride ?? "file_${DateTime.now().millisecondsSinceEpoch}";
     final safeName = sanitizeFileName(fileName);
-    // Keep encrypted JSON + AES-GCM Base64 below ntfy's 4096-byte inline message limit.
-    const chunkSize = 2200;
+    final initialDirect = directSenderProvider?.call() ?? directSender;
+    // Direct P2P (LAN TCP / WebRTC) supports 16 KB chunks; inline ntfy must stay < 4096 bytes.
+    final chunkSize = initialDirect != null ? directChunkSize : cloudChunkSize;
     final totalChunks = base64Data.isEmpty ? 1 : (base64Data.length / chunkSize).ceil();
+
+    final cleanPin = pin.trim();
+    final topic = getTopicHash(cleanPin);
+    String? pinnedRelay;
 
     for (int i = 0; i < totalChunks; i++) {
       final start = i * chunkSize;
@@ -632,22 +771,50 @@ class ChatLogic {
         "chunk_idx": i,
         "total_chunks": totalChunks,
         "chunk_data": chunkData,
+        "client_id": myClientId,
       };
+      onChunkBuilt?.call(i, chunkPacket);
 
       bool sentDirect = false;
-      if (directSender != null) {
-        sentDirect = await directSender(chunkPacket);
+      final activeDirect = directSenderProvider?.call() ?? directSender;
+      if (activeDirect != null) {
+        sentDirect = await activeDirect(chunkPacket);
       }
 
-      if (!sentDirect) {
+      if (sentDirect) {
+        // Yield briefly on direct P2P so UI progress updates smoothly without blocking.
+        if (i % 4 == 0) {
+          await Future.delayed(const Duration(milliseconds: 2));
+        }
+      } else {
         bool sentCloud = false;
-        const retryDelaysMs = [0, 600, 1500, 3000];
-        for (int attempt = 0; attempt < retryDelaysMs.length; attempt++) {
-          if (retryDelaysMs[attempt] > 0) {
-            await Future.delayed(Duration(milliseconds: retryDelaysMs[attempt]));
-          }
+        if (testRelayBus != null) {
           sentCloud = await sendCloudMessage(relayUrl, pin, chunkPacket);
-          if (sentCloud) break;
+        } else {
+          final encryptedPayload = await encryptPayload(chunkPacket, cleanPin);
+          pinnedRelay ??= buildRelayFailoverUrls(relayUrl).first;
+
+          // Retry on the SAME pinned relay so chunks never split-brain onto another relay
+          // that the receiver isn't listening to.
+          const retryDelaysMs = [0, 800, 2000, 4000];
+          for (int attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+            if (retryDelaysMs[attempt] > 0) {
+              await Future.delayed(Duration(milliseconds: retryDelaysMs[attempt]));
+            }
+            sentCloud = await _postToSingleRelay(pinnedRelay, topic, encryptedPayload);
+            if (sentCloud) break;
+          }
+
+          // Only if chunk 0 failed completely on the primary relay, switch pinnedRelay once.
+          if (!sentCloud && i == 0) {
+            for (final candidate in buildRelayFailoverUrls(relayUrl).skip(1)) {
+              sentCloud = await _postToSingleRelay(candidate, topic, encryptedPayload);
+              if (sentCloud) {
+                pinnedRelay = candidate;
+                break;
+              }
+            }
+          }
         }
         if (!sentCloud) {
           return false;
