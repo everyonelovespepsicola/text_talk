@@ -366,6 +366,20 @@ class ChatLogic {
             body: encryptedPayload,
           ).timeout(const Duration(seconds: 3));
           if (response.statusCode == 200 || response.statusCode == 201) return true;
+          if (response.statusCode == 429) {
+            final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 2;
+            final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
+            await Future.delayed(Duration(milliseconds: waitMs));
+            final retryRes = await http.post(
+              url,
+              headers: {
+                'Content-Type': 'text/plain',
+                'Connection': 'close',
+              },
+              body: encryptedPayload,
+            ).timeout(const Duration(seconds: 4));
+            if (retryRes.statusCode == 200 || retryRes.statusCode == 201) return true;
+          }
         } catch (_) {}
       }
 
@@ -591,7 +605,8 @@ class ChatLogic {
   }
 
   /// Transmits large files in chunked E2EE slices (via direct P2P sender if connected, else relay).
-  static Future<void> sendLargeFileChunks({
+  /// Returns true if all chunks succeeded, or false if any chunk failed after retries.
+  static Future<bool> sendLargeFileChunks({
     required String relayUrl,
     required String pin,
     required String sender,
@@ -603,7 +618,8 @@ class ChatLogic {
   }) async {
     final fileId = fileIdOverride ?? "file_${DateTime.now().millisecondsSinceEpoch}";
     final safeName = sanitizeFileName(fileName);
-    const chunkSize = 3500;
+    // Keep encrypted JSON + AES-GCM Base64 below ntfy's 4096-byte inline message limit.
+    const chunkSize = 2200;
     final totalChunks = base64Data.isEmpty ? 1 : (base64Data.length / chunkSize).ceil();
 
     for (int i = 0; i < totalChunks; i++) {
@@ -613,6 +629,7 @@ class ChatLogic {
 
       final chunkPacket = {
         "type": "file_chunk",
+        "msg_id": "${fileId}_chunk_$i",
         "sender": sender,
         "file_id": fileId,
         "file_name": safeName,
@@ -625,12 +642,30 @@ class ChatLogic {
       if (directSender != null) {
         sentDirect = await directSender(chunkPacket);
       }
+
       if (!sentDirect) {
-        await sendCloudMessage(relayUrl, pin, chunkPacket);
-        await Future.delayed(const Duration(milliseconds: 80));
+        bool sentCloud = false;
+        const retryDelaysMs = [0, 600, 1500, 3000];
+        for (int attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+          if (retryDelaysMs[attempt] > 0) {
+            await Future.delayed(Duration(milliseconds: retryDelaysMs[attempt]));
+          }
+          sentCloud = await sendCloudMessage(relayUrl, pin, chunkPacket);
+          if (sentCloud) break;
+        }
+        if (!sentCloud) {
+          return false;
+        }
+        await Future.delayed(const Duration(milliseconds: 160));
       }
       onProgress((i + 1) / totalChunks, i + 1, totalChunks);
     }
+    return true;
+  }
+
+  /// Opens the platform file explorer / file manager to reveal the given file path.
+  static Future<bool> openFileInExplorer(String filePath) {
+    return openFileInExplorerImpl(filePath);
   }
 
   /// Saves received file bytes safely to Downloads/TextTalk using a sanitized filename.

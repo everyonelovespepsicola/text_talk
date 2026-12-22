@@ -30,3 +30,6 @@ Future<void> writeReportFileImpl(String path, String contents) async {}
 
 /// Web stub for process exit.
 void exitProcessImpl(int code) {}
+
+/// Web stub for opening local file explorer.
+Future<bool> openFileInExplorerImpl(String filePath) async => false;

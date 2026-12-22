@@ -247,7 +247,7 @@ class TestHarnessSuite {
       });
 
       await Future.delayed(const Duration(milliseconds: 20));
-      await ChatLogic.sendLargeFileChunks(
+      final ok = await ChatLogic.sendLargeFileChunks(
         relayUrl: ChatLogic.defaultRelay,
         pin: pin,
         sender: 'Sender',
@@ -255,6 +255,9 @@ class TestHarnessSuite {
         base64Data: originalB64,
         onProgress: (_, __, ___) {},
       );
+      if (!ok) {
+        throw StateError('sendLargeFileChunks returned false');
+      }
 
       await done.future.timeout(const Duration(seconds: 5));
       await sub.cancel();

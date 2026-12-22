@@ -16,6 +16,7 @@ class ChatMessage {
   final bool isChirp;
   final bool isFile;
   final String? fileName;
+  String? filePath;
   final DateTime timestamp;
   MessageStatus status;
 
@@ -27,6 +28,7 @@ class ChatMessage {
     this.isChirp = false,
     this.isFile = false,
     this.fileName,
+    this.filePath,
     this.status = MessageStatus.delivered,
     DateTime? timestamp,
   })  : id = id ?? "msg_${DateTime.now().microsecondsSinceEpoch}",
@@ -184,19 +186,20 @@ class ChatScreenState extends State<ChatScreen> {
     final msgId = packet['msg_id'] ?? '';
     final textContent = packet['text'] ?? '';
     final fileIdContent = packet['file_id'] ?? '';
+    final chunkIdxContent = packet['chunk_idx'] ?? '';
     final timestampContent = packet['timestamp'] ?? '';
 
-    // Include packet type in fingerprint so receiving msgId does not drop its own ack / ack_ack.
+    // Include packet type and chunk index in fingerprint so messages, ACKs, and file chunks stay distinct.
     final fingerprint = msgId.toString().isNotEmpty
         ? "${type}_$msgId"
-        : "${type}_${sender}_${textContent}_${fileIdContent}_$timestampContent";
+        : "${type}_${sender}_${textContent}_${fileIdContent}_${chunkIdxContent}_$timestampContent";
 
     // If packet has already been received & processed by this node, drop it to prevent loops
     if (_processedMeshFingerprints.contains(fingerprint)) return;
     _processedMeshFingerprints.add(fingerprint);
 
-    // Limit deduplication cache size to last 500 packets
-    if (_processedMeshFingerprints.length > 500) {
+    // Limit deduplication cache size to last 2000 packets
+    if (_processedMeshFingerprints.length > 2000) {
       _processedMeshFingerprints.remove(_processedMeshFingerprints.first);
     }
 
@@ -205,8 +208,8 @@ class ChatScreenState extends State<ChatScreen> {
       _p2pSocketEngine.sendSocketData(packet);
     }
 
-    // 1. When receiving a message (text/file/chirp), reply with reverse ACK confirmation packet
-    if (type != 'ack' && type != 'ack_ack' && msgId.toString().isNotEmpty) {
+    // 1. When receiving a non-chunk message (text/file/chirp), reply with reverse ACK confirmation packet
+    if (type != 'ack' && type != 'ack_ack' && type != 'file_chunk' && msgId.toString().isNotEmpty) {
       final ackPacket = {
         "type": "ack",
         "sender": widget.handle,
@@ -361,6 +364,7 @@ class ChatScreenState extends State<ChatScreen> {
         final rxMsg = _incomingMsgMap[fileId];
         if (rxMsg != null) {
           setState(() {
+            rxMsg.filePath = savedPath.isNotEmpty ? savedPath : null;
             rxMsg.text = savedPath.isNotEmpty
                 ? "📎 Received & saved file:\n$name\nSaved to Downloads/TextTalk/"
                 : "📎 Received file: $name";
@@ -385,6 +389,7 @@ class ChatScreenState extends State<ChatScreen> {
       final existingMsg = fileId.isNotEmpty ? _incomingMsgMap[fileId] : null;
       if (existingMsg != null) {
         setState(() {
+          existingMsg.filePath = savedPath.isNotEmpty ? savedPath : null;
           existingMsg.text = savedPath.isNotEmpty
               ? "📎 Received & saved file to Downloads/TextTalk/\n$name"
               : "📎 Received file: $name";
@@ -400,6 +405,7 @@ class ChatScreenState extends State<ChatScreen> {
             isMe: false,
             isFile: true,
             fileName: name,
+            filePath: savedPath.isNotEmpty ? savedPath : null,
           ),
         );
       }
@@ -543,6 +549,7 @@ class ChatScreenState extends State<ChatScreen> {
           isMe: true,
           isFile: true,
           fileName: safeName,
+          filePath: file.path,
         );
         _addMessage(txMsg);
 
@@ -582,9 +589,10 @@ class ChatScreenState extends State<ChatScreen> {
         if (sentDirect) {
           setState(() {
             txMsg.text = "⚡ Direct P2P File Transferred: $safeName";
+            txMsg.status = MessageStatus.sent;
           });
         } else {
-          await ChatLogic.sendLargeFileChunks(
+          final allChunksSent = await ChatLogic.sendLargeFileChunks(
             relayUrl: widget.relayUrl,
             pin: widget.roomPin,
             sender: widget.handle,
@@ -603,11 +611,35 @@ class ChatScreenState extends State<ChatScreen> {
 
           if (!mounted) return;
           setState(() {
-            txMsg.text = "📎 File Sent Successfully: $safeName";
+            if (allChunksSent) {
+              txMsg.text = "📎 File Sent Successfully: $safeName";
+              txMsg.status = MessageStatus.sent;
+            } else {
+              txMsg.text = "❌ File Transfer Failed (Relay rate-limited or offline): $safeName";
+              txMsg.status = MessageStatus.failed;
+            }
           });
         }
       }
     } catch (_) {}
+  }
+
+  Future<void> _openFileMessage(ChatMessage msg) async {
+    final path = msg.filePath;
+    if (path == null || path.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('File path is not available on this platform.')),
+      );
+      return;
+    }
+    final opened = await ChatLogic.openFileInExplorer(path);
+    if (!mounted) return;
+    if (!opened) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open file location: $path')),
+      );
+    }
   }
 
   void _appendEmoji(String emoji) {
@@ -703,64 +735,86 @@ class ChatScreenState extends State<ChatScreen> {
                 itemBuilder: (ctx, idx) {
                   final msg = _messages[idx];
                   final bubbleColor = _getSenderBubbleColor(msg.sender, msg.isMe, msg.isChirp);
+                  final canOpenFile = msg.isFile && (msg.filePath?.isNotEmpty ?? false);
 
                   return Align(
                     alignment: msg.isMe ? Alignment.centerRight : Alignment.centerLeft,
-                    child: Container(
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.of(context).size.width * 0.75,
-                      ),
-                      margin: const EdgeInsets.symmetric(vertical: 4.0),
-                      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
-                      decoration: BoxDecoration(
-                        color: bubbleColor,
-                        borderRadius: BorderRadius.only(
-                          topLeft: const Radius.circular(14),
-                          topRight: const Radius.circular(14),
-                          bottomLeft: Radius.circular(msg.isMe ? 14 : 3),
-                          bottomRight: Radius.circular(msg.isMe ? 3 : 14),
+                    child: GestureDetector(
+                      onTap: canOpenFile ? () => _openFileMessage(msg) : null,
+                      child: Container(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.75,
                         ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment:
-                            msg.isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            msg.isMe ? "You" : msg.sender,
-                            style: TextStyle(
-                              color: msg.isMe ? const Color(0xFF70D0FF) : const Color(0xFFFFD0FF),
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
+                        margin: const EdgeInsets.symmetric(vertical: 4.0),
+                        padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+                        decoration: BoxDecoration(
+                          color: bubbleColor,
+                          borderRadius: BorderRadius.only(
+                            topLeft: const Radius.circular(14),
+                            topRight: const Radius.circular(14),
+                            bottomLeft: Radius.circular(msg.isMe ? 14 : 3),
+                            bottomRight: Radius.circular(msg.isMe ? 3 : 14),
                           ),
-                          const SizedBox(height: 2),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  msg.text,
-                                  style: const TextStyle(color: Colors.white, fontSize: 14),
-                                ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment:
+                              msg.isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              msg.isMe ? "You" : msg.sender,
+                              style: TextStyle(
+                                color: msg.isMe ? const Color(0xFF70D0FF) : const Color(0xFFFFD0FF),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
                               ),
-                              if (msg.isMe) ...[
-                                const SizedBox(width: 6),
-                                if (msg.status == MessageStatus.sending)
-                                  const SizedBox(
-                                    width: 10,
-                                    height: 10,
-                                    child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70),
-                                  )
-                                else if (msg.status == MessageStatus.sent)
-                                  const Icon(Icons.check, size: 14, color: Colors.white70)
-                                else if (msg.status == MessageStatus.delivered)
-                                  const Icon(Icons.done_all, size: 14, color: Color(0xFF00FF66))
-                                else if (msg.status == MessageStatus.failed)
-                                  const Icon(Icons.error_outline, size: 14, color: Color(0xFFFF5252)),
+                            ),
+                            const SizedBox(height: 2),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    msg.text,
+                                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                                  ),
+                                ),
+                                if (msg.isMe) ...[
+                                  const SizedBox(width: 6),
+                                  if (msg.status == MessageStatus.sending)
+                                    const SizedBox(
+                                      width: 10,
+                                      height: 10,
+                                      child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70),
+                                    )
+                                  else if (msg.status == MessageStatus.sent)
+                                    const Icon(Icons.check, size: 14, color: Colors.white70)
+                                  else if (msg.status == MessageStatus.delivered)
+                                    const Icon(Icons.done_all, size: 14, color: Color(0xFF00FF66))
+                                  else if (msg.status == MessageStatus.failed)
+                                    const Icon(Icons.error_outline, size: 14, color: Color(0xFFFF5252)),
+                                ],
                               ],
+                            ),
+                            if (canOpenFile) ...[
+                              const SizedBox(height: 4),
+                              const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.folder_open, size: 13, color: Color(0xFF80E5FF)),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Tap to open in folder',
+                                    style: TextStyle(
+                                      color: Color(0xFF80E5FF),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ],
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   );

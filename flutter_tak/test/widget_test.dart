@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -110,5 +111,87 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
     await tester.pump();
     expect(find.textContaining('DNS Stealth'), findsNothing);
+  });
+
+  testWidgets('ChatScreen receives all file chunks without duplicate drop and renders tap-to-open hint', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Receiver',
+          roomPin: '324842',
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final state = chatKey.currentState!;
+    final b64 = base64Encode(utf8.encode('HelloMultiChunkFilePayload!'));
+    final p0 = b64.substring(0, 12);
+    final p1 = b64.substring(12, 24);
+    final p2 = b64.substring(24);
+
+    // Deliberately omit msg_id on chunks to verify chunk_idx deduplication works.
+    await state.debugProcessIncomingPacket({
+      'type': 'file_chunk',
+      'sender': 'Alice',
+      'file_id': 'file_test_1',
+      'file_name': 'photo.jpg',
+      'chunk_idx': 0,
+      'total_chunks': 3,
+      'chunk_data': p0,
+    });
+    await tester.pump();
+    expect(find.textContaining('[Chunk 1/3]'), findsOneWidget);
+
+    await state.debugProcessIncomingPacket({
+      'type': 'file_chunk',
+      'sender': 'Alice',
+      'file_id': 'file_test_1',
+      'file_name': 'photo.jpg',
+      'chunk_idx': 1,
+      'total_chunks': 3,
+      'chunk_data': p1,
+    });
+    await tester.pump();
+    expect(find.textContaining('[Chunk 2/3]'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await state.debugProcessIncomingPacket({
+        'type': 'file_chunk',
+        'sender': 'Alice',
+        'file_id': 'file_test_1',
+        'file_name': 'photo.jpg',
+        'chunk_idx': 2,
+        'total_chunks': 3,
+        'chunk_data': p2,
+      });
+    });
+    await tester.pump();
+    expect(find.textContaining('photo.jpg'), findsOneWidget);
+    expect(find.textContaining('[Chunk 2/3]'), findsNothing);
+
+    // Verify file message with filePath displays tap-to-open hint.
+    await tester.runAsync(() async {
+      await state.debugProcessIncomingPacket({
+        'type': 'file',
+        'sender': 'Alice',
+        'file_id': 'file_test_2',
+        'file_name': 'doc.txt',
+        'file_data': '',
+      });
+    });
+    state.debugMessages.last.filePath = 'C:/temp/doc.txt';
+    // Trigger rebuild via another incoming text message
+    await state.debugProcessIncomingPacket({
+      'type': 'text',
+      'sender': 'Alice',
+      'text': 'check the file',
+    });
+    await tester.pump();
+    expect(find.text('Tap to open in folder'), findsOneWidget);
   });
 }

@@ -1,6 +1,9 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+
+const MethodChannel _androidFilesChannel = MethodChannel('com.texttalk.app/files');
 
 class _PermissiveHttpOverrides extends HttpOverrides {
   @override
@@ -82,17 +85,18 @@ Future<String> saveFileBytesImpl(String safeFileName, Uint8List bytes) async {
         }
         dir = downloadDir;
       } catch (_) {
-        dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
+        dir = await getExternalStorageDirectory().timeout(const Duration(milliseconds: 800)) ??
+            await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 800));
       }
     } else {
-      dir = await getApplicationDocumentsDirectory();
+      dir = await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 800));
     }
     final file = File("${dir.path}${Platform.pathSeparator}$safeFileName");
     await file.writeAsBytes(bytes);
     return file.path;
   } catch (_) {
     try {
-      final fallbackDir = await getApplicationDocumentsDirectory();
+      final fallbackDir = await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 800));
       final file = File("${fallbackDir.path}${Platform.pathSeparator}$safeFileName");
       await file.writeAsBytes(bytes);
       return file.path;
@@ -124,4 +128,46 @@ Future<void> writeReportFileImpl(String path, String contents) async {
 /// Exits the process with the provided status code (used in headless auto-test mode).
 void exitProcessImpl(int code) {
   exit(code);
+}
+
+/// Reveals or opens the saved/sent file in the OS file explorer / manager.
+Future<bool> openFileInExplorerImpl(String filePath) async {
+  if (filePath.trim().isEmpty) return false;
+  try {
+    if (Platform.isWindows) {
+      final file = File(filePath);
+      if (await file.exists()) {
+        await Process.run('explorer.exe', ['/select,', file.absolute.path]);
+        return true;
+      }
+      final parent = file.parent;
+      if (await parent.exists()) {
+        await Process.run('explorer.exe', [parent.absolute.path]);
+        return true;
+      }
+      return false;
+    } else if (Platform.isMacOS) {
+      final file = File(filePath);
+      if (await file.exists()) {
+        final res = await Process.run('open', ['-R', file.absolute.path]);
+        return res.exitCode == 0;
+      }
+      if (await file.parent.exists()) {
+        final res = await Process.run('open', [file.parent.absolute.path]);
+        return res.exitCode == 0;
+      }
+      return false;
+    } else if (Platform.isLinux) {
+      final dirPath = File(filePath).parent.absolute.path;
+      final res = await Process.run('xdg-open', [dirPath]);
+      return res.exitCode == 0;
+    } else if (Platform.isAndroid) {
+      final ok = await _androidFilesChannel.invokeMethod<bool>(
+        'openInExplorer',
+        {'path': filePath},
+      );
+      return ok ?? false;
+    }
+  } catch (_) {}
+  return false;
 }
