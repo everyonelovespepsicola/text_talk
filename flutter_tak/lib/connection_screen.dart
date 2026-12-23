@@ -76,6 +76,25 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     });
   }
 
+  String _describeRejectedMagnet(String raw) {
+    try {
+      final query = raw.trim().substring('magnet:?'.length);
+      final params = Uri.splitQueryString(query);
+      final dn = (params['dn'] ?? '').trim();
+      final xt = (params['xt'] ?? '').trim();
+      final hash = xt.toLowerCase().startsWith('urn:btih:')
+          ? xt.substring('urn:btih:'.length).trim()
+          : '';
+      final shortHash = hash.length >= 10 ? hash.substring(0, 10) : hash;
+      if (dn.isNotEmpty && shortHash.isNotEmpty) {
+        return '"$dn" (btih:$shortHash)';
+      }
+      if (dn.isNotEmpty) return '"$dn"';
+      if (shortHash.isNotEmpty) return 'btih:$shortHash';
+    } catch (_) {}
+    return 'this magnet';
+  }
+
   bool _tryApplyMagnetInput(String raw, {bool showFeedback = true}) {
     final trimmed = raw.trim();
     if (!trimmed.toLowerCase().startsWith('magnet:?')) return false;
@@ -83,13 +102,16 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     if (parsed == null) {
       _pendingMagnetTrackers = const [];
       if (showFeedback && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              '⚠️ That looks like a File/Folder torrent or incomplete magnet. Copy 🔗 from the Room header or Recent Rooms!',
+        final label = _describeRejectedMagnet(trimmed);
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                '⚠️ Clipboard has File/Folder torrent $label, not a Room Magnet. Clear & press Ctrl+V if using scrcpy!',
+              ),
             ),
-          ),
-        );
+          );
       }
       return false;
     }
@@ -104,13 +126,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         _roomNameController.text = parsed.roomName.isNotEmpty ? parsed.roomName : parsed.roomKey;
         _pinController.text = parts.pin.isNotEmpty ? parts.pin : parsed.roomKey;
       }
+      _roomNameController.selection = TextSelection.collapsed(
+        offset: _roomNameController.text.length,
+      );
     });
     if (showFeedback && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('🧲 Unpacked Room: ${ChatLogic.formatRoomDisplay(parsed.roomKey)}'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('🧲 Unpacked Room: ${ChatLogic.formatRoomDisplay(parsed.roomKey)}'),
+          ),
+        );
     }
     return true;
   }
@@ -165,13 +192,16 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         final parsedMagnet = ChatLogic.parseMagnetUri(rawRoomInput);
         if (parsedMagnet == null) {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  '⚠️ That looks like a File/Folder torrent or incomplete magnet. Copy 🔗 from the Room header or Recent Rooms!',
+            final label = _describeRejectedMagnet(rawRoomInput);
+            ScaffoldMessenger.of(context)
+              ..clearSnackBars()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(
+                    '⚠️ Clipboard has File/Folder torrent $label, not a Room Magnet. Clear & press Ctrl+V if using scrcpy!',
+                  ),
                 ),
-              ),
-            );
+              );
           }
           return;
         }

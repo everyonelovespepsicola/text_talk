@@ -1629,10 +1629,28 @@ void main() {
     expect(ChatLogic.parseMagnetUri(fileMagnet), isNull);
 
     connectedRoomKey = null;
-    await tester.enterText(fields.at(1), fileMagnet);
+    await tester.pumpWidget(
+      MaterialApp(
+        key: UniqueKey(),
+        home: ConnectionScreen(
+          onConnect: (handle, roomKey) {
+            connectedHandle = handle;
+            connectedRoomKey = roomKey;
+          },
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
+
+    final freshFields = find.byType(TextField);
+    await tester.enterText(freshFields.at(1), fileMagnet);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('"test01" (btih:9c2961779f)'), findsOneWidget);
+
     await tester.tap(find.text('Connect'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(connectedRoomKey, isNull);
   });
 }
