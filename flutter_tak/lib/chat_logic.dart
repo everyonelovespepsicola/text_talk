@@ -649,10 +649,26 @@ class ChatLogic {
     return out.toString();
   }
 
+  static String _encodeReversedBase64Url(String raw) {
+    final b64NoPad = base64UrlEncode(utf8.encode(raw)).replaceAll('=', '');
+    return String.fromCharCodes(b64NoPad.codeUnits.reversed);
+  }
+
+  static String _decodeReversedBase64Url(String encoded) {
+    if (encoded.isEmpty) return '';
+    var b64 = String.fromCharCodes(encoded.codeUnits.reversed);
+    final mod = b64.length % 4;
+    if (mod != 0) {
+      b64 = b64.padRight(b64.length + (4 - mod), '=');
+    }
+    return utf8.decode(base64Url.decode(b64));
+  }
+
+  static final String _magnetSecretParamKey = _encodeReversedBase64Url('x.tt');
+  static final String _magnetDisplayLabel = _encodeReversedBase64Url('texttalk-room');
+
   static String _encodeMagnetRoomSecret(String roomKey) {
-    final b64NoPad = base64UrlEncode(utf8.encode(roomKey)).replaceAll('=', '');
-    final reversed = String.fromCharCodes(b64NoPad.codeUnits.reversed);
-    return '~$reversed';
+    return '~${_encodeReversedBase64Url(roomKey)}';
   }
 
   static String _decodeMagnetRoomSecret(String rawSecret) {
@@ -660,14 +676,7 @@ class ChatLogic {
     if (!clean.startsWith('~')) {
       return clean;
     }
-    final reversed = clean.substring(1);
-    if (reversed.isEmpty) return '';
-    var b64 = String.fromCharCodes(reversed.codeUnits.reversed);
-    final mod = b64.length % 4;
-    if (mod != 0) {
-      b64 = b64.padRight(b64.length + (4 - mod), '=');
-    }
-    return utf8.decode(base64Url.decode(b64));
+    return _decodeReversedBase64Url(clean.substring(1));
   }
 
   /// Builds a shareable Magnet URI anchored to the fixed Room Name + Secret PIN swarm.
@@ -683,15 +692,15 @@ class ChatLogic {
         : defaultSwarmTrackers;
     final params = <String>[
       'xt=urn:btih:$hashHex',
-      'dn=texttalk-room',
+      'dn=$_magnetDisplayLabel',
       if (includeRoomSecret && cleanKey.isNotEmpty)
-        'x.tt=${_encodeMagnetRoomSecret(cleanKey)}',
+        '$_magnetSecretParamKey=${_encodeMagnetRoomSecret(cleanKey)}',
       for (final tr in trList) 'tr=${Uri.encodeQueryComponent(tr)}',
     ];
     return 'magnet:?${params.join('&')}';
   }
 
-  /// Parses a TextTalk Magnet URI (`magnet:?xt=...&x.tt=...&tr=...`). Returns null if not a magnet URI.
+  /// Parses a TextTalk Magnet URI. Returns null if not a room magnet URI.
   static ({String roomKey, String roomName, String pin, List<String> trackers})?
       parseMagnetUri(String raw) {
     final magnetMatch = RegExp(r'magnet:\?[^\s]+', caseSensitive: false).firstMatch(raw);
@@ -701,7 +710,8 @@ class ChatLogic {
       final query = trimmed.substring('magnet:?'.length);
       final params = Uri.splitQueryString(query);
       final multi = Uri(query: query).queryParametersAll;
-      final rawSecret = (params['x.tt'] ?? '').trim();
+      final rawSecret =
+          (params[_magnetSecretParamKey] ?? params['x.tt'] ?? '').trim();
       final dn = (params['dn'] ?? '').trim();
       final trackers = (multi['tr'] ?? const <String>[])
           .map((e) => e.trim())
