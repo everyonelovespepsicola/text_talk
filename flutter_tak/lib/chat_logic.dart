@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart' hide Hmac;
 import 'package:cryptography/cryptography.dart';
@@ -138,6 +139,50 @@ class ChatLogic {
   static InMemoryRelayBus? testRelayBus;
 
   static final AesGcm _aesGcm = AesGcm.with256bits();
+  static final Random _secureRandom = Random.secure();
+
+  /// Generates a random 6-digit numeric Secret PIN (100000–999999).
+  static String generateSecretPin() {
+    return (100000 + _secureRandom.nextInt(900000)).toString();
+  }
+
+  /// Generates a short default Room Name when the user taps Create Room with an empty field.
+  static String generateRoomName() {
+    return 'room-${1000 + _secureRandom.nextInt(9000)}';
+  }
+
+  /// Combines Room Name and Secret PIN into a single canonical room secret so
+  /// changing either produces a completely separate relay topic and AES-GCM key.
+  static String composeRoomKey(String roomName, String pin) {
+    final cleanName = roomName.trim();
+    final cleanPin = pin.trim();
+    if (cleanName.isNotEmpty && cleanPin.isNotEmpty) {
+      return '$cleanName:$cleanPin';
+    }
+    return cleanPin.isNotEmpty ? cleanPin : cleanName;
+  }
+
+  /// Splits a canonical room key into (roomName, pin). Legacy PIN-only keys have empty roomName.
+  static ({String roomName, String pin}) splitRoomKey(String roomKey) {
+    final clean = roomKey.trim();
+    final sepIdx = clean.lastIndexOf(':');
+    if (sepIdx > 0 && sepIdx < clean.length - 1) {
+      return (
+        roomName: clean.substring(0, sepIdx).trim(),
+        pin: clean.substring(sepIdx + 1).trim(),
+      );
+    }
+    return (roomName: '', pin: clean);
+  }
+
+  /// Formats a canonical room key cleanly for UI banners (e.g. `workshop (482910)` or `324842`).
+  static String formatRoomDisplay(String roomKey) {
+    final parts = splitRoomKey(roomKey);
+    if (parts.roomName.isNotEmpty && parts.pin.isNotEmpty) {
+      return '${parts.roomName} (${parts.pin})';
+    }
+    return roomKey.trim();
+  }
   static final Pbkdf2 _pbkdf2 = Pbkdf2(
     macAlgorithm: Hmac.sha256(),
     iterations: 10000,
@@ -1138,14 +1183,21 @@ class ChatLogic {
   static Future<Map<String, String>> loadUserConfig() async {
     final prefs = await SharedPreferences.getInstance();
     final handle = prefs.getString(keyHandle) ?? "User";
-    final pin = prefs.getString(keyPin) ?? "";
-    return {"handle": handle, "user_name": handle, "pin": pin, "room_pin": pin};
+    final savedKey = prefs.getString(keyPin) ?? "";
+    final parts = splitRoomKey(savedKey);
+    return {
+      "handle": handle,
+      "user_name": handle,
+      "pin": parts.pin,
+      "room_name": parts.roomName,
+      "room_pin": savedKey,
+    };
   }
 
   static Future<void> saveUserConfig(String handle, String pin) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(keyHandle, handle);
-    await prefs.setString(keyPin, pin);
+    await prefs.setString(keyPin, pin.trim());
   }
 
   static Future<List<Map<String, String>>> loadRecentPeers() async {
@@ -1155,14 +1207,16 @@ class ChatLogic {
     if (cleanList.length != list.length) {
       await prefs.setStringList(keyRecentPeers, cleanList);
     }
-    return cleanList
-        .map((pin) => {
-              "pin": pin,
-              "room_pin": pin,
-              "alias": "Room $pin",
-              "last_seen": "Saved Session"
-            })
-        .toList();
+    return cleanList.map((rawKey) {
+      final parts = splitRoomKey(rawKey);
+      return {
+        "pin": parts.pin,
+        "room_name": parts.roomName,
+        "room_pin": rawKey,
+        "alias": parts.roomName.isNotEmpty ? "${parts.roomName} (${parts.pin})" : "Room $rawKey",
+        "last_seen": "Saved Session",
+      };
+    }).toList();
   }
 
   static Future<void> saveRecentPeer(String pin) async {

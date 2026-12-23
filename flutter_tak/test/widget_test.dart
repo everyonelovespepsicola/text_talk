@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:text_talk_flutter/main.dart';
 import 'package:text_talk_flutter/chat_logic.dart';
 import 'package:text_talk_flutter/chat_screen.dart';
+import 'package:text_talk_flutter/connection_screen.dart';
 import 'package:text_talk_flutter/p2p_socket_engine.dart';
 import 'package:text_talk_flutter/rtc_p2p_engine.dart';
 import 'package:text_talk_flutter/settings_screen.dart';
@@ -673,6 +674,58 @@ void main() {
     followerEngine.dispose();
     leaderRtc.dispose();
     peer4gRtc.dispose();
+  });
+
+  test('Room Name + Secret PIN isolates relay topics and E2EE keys', () async {
+    final roomA = ChatLogic.composeRoomKey('workshop', '111111');
+    final roomB = ChatLogic.composeRoomKey('workshop', '222222');
+    final roomC = ChatLogic.composeRoomKey('garage', '111111');
+
+    expect(roomA, 'workshop:111111');
+    expect(ChatLogic.formatRoomDisplay(roomA), 'workshop (111111)');
+    expect(ChatLogic.formatRoomDisplay('324842'), '324842');
+    expect(ChatLogic.getTopicHash(roomA), isNot(equals(ChatLogic.getTopicHash(roomB))));
+    expect(ChatLogic.getTopicHash(roomA), isNot(equals(ChatLogic.getTopicHash(roomC))));
+
+    final enc = await ChatLogic.encryptPayload({'type': 'text', 'text': 'secret'}, roomA);
+    final decOk = await ChatLogic.decryptPayload(enc, roomA);
+    final decWrongPin = await ChatLogic.decryptPayload(enc, roomB);
+    expect(decOk?['text'], 'secret');
+    expect(decWrongPin, isNull);
+  });
+
+  testWidgets('ConnectionScreen uses Room Name + Secret PIN without Desk ID labels', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    String? connectedHandle;
+    String? connectedRoomKey;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectionScreen(
+          onConnect: (handle, roomKey) {
+            connectedHandle = handle;
+            connectedRoomKey = roomKey;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('YOUR DESK ID'), findsNothing);
+    expect(find.textContaining('849 203 118'), findsNothing);
+    expect(find.textContaining('One-Time Security PIN'), findsNothing);
+
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(3));
+
+    await tester.enterText(fields.at(0), 'Alex');
+    await tester.enterText(fields.at(1), 'workshop');
+    await tester.enterText(fields.at(2), '482910');
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+
+    expect(connectedHandle, 'Alex');
+    expect(connectedRoomKey, 'workshop:482910');
   });
 }
 

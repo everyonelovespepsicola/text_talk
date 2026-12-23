@@ -13,10 +13,10 @@ class ConnectionScreen extends StatefulWidget {
 
 class _ConnectionScreenState extends State<ConnectionScreen> {
   final TextEditingController _handleController = TextEditingController();
+  final TextEditingController _roomNameController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
   List<Map<String, String>> _recentPeers = [];
-  String _currentSessionPin = "198091";
-
+  String _lastSavedRoomKey = "";
   String _activeRelayName = ChatLogic.defaultRelayName;
 
   @override
@@ -28,6 +28,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   @override
   void dispose() {
     _handleController.dispose();
+    _roomNameController.dispose();
     _pinController.dispose();
     super.dispose();
   }
@@ -42,15 +43,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final peers = await ChatLogic.loadRecentPeers();
 
     if (savedConfig['user_name'] != null && savedConfig['user_name']!.isNotEmpty) {
-      _handleController.text = savedConfig['user_name']!;
+      if (_handleController.text.isEmpty) {
+        _handleController.text = savedConfig['user_name']!;
+      }
     }
     if (mounted) {
       setState(() {
         _recentPeers = peers;
         _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
-        if (savedConfig['room_pin'] != null && savedConfig['room_pin']!.isNotEmpty) {
-          _currentSessionPin = savedConfig['room_pin']!;
-        }
+        _lastSavedRoomKey = (savedConfig['room_pin'] ?? '').trim();
       });
     }
   }
@@ -59,40 +60,67 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     await refreshSavedData();
   }
 
+  void _fillGeneratedPin() {
+    setState(() {
+      _pinController.text = ChatLogic.generateSecretPin();
+    });
+  }
+
   Future<void> _handleCreateRoom() async {
     final handle = _handleController.text.trim().isEmpty ? "User" : _handleController.text.trim();
-    final pin = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString().substring(4);
-    await ChatLogic.saveUserConfig(handle, pin);
-    await ChatLogic.saveRecentPeer(pin);
+    final roomName = _roomNameController.text.trim().isEmpty
+        ? ChatLogic.generateRoomName()
+        : _roomNameController.text.trim();
+    final pin = _pinController.text.trim().isEmpty
+        ? ChatLogic.generateSecretPin()
+        : _pinController.text.trim();
+
+    _roomNameController.text = roomName;
+    _pinController.text = pin;
+
+    final roomKey = ChatLogic.composeRoomKey(roomName, pin);
+    await ChatLogic.saveUserConfig(handle, roomKey);
+    await ChatLogic.saveRecentPeer(roomKey);
     await refreshRecentPeers();
     if (!mounted) return;
-    widget.onConnect(handle, pin);
+    widget.onConnect(handle, roomKey);
   }
 
-  Future<void> _handleConnectRoom([String? customPin]) async {
+  Future<void> _handleConnectRoom([String? presetRoomKey]) async {
     final handle = _handleController.text.trim().isEmpty ? "User" : _handleController.text.trim();
-    final pin = customPin ?? _pinController.text.trim();
-    if (pin.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a 6-digit room PIN!')),
-      );
-      return;
+    final String roomKey;
+    if (presetRoomKey != null && presetRoomKey.trim().isNotEmpty) {
+      roomKey = presetRoomKey.trim();
+    } else {
+      final roomName = _roomNameController.text.trim();
+      final pin = _pinController.text.trim();
+      if (roomName.isEmpty || pin.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enter both Room Name and Secret PIN (or tap Create Room)!'),
+          ),
+        );
+        return;
+      }
+      roomKey = ChatLogic.composeRoomKey(roomName, pin);
     }
-    await ChatLogic.saveUserConfig(handle, pin);
-    await ChatLogic.saveRecentPeer(pin);
+
+    await ChatLogic.saveUserConfig(handle, roomKey);
+    await ChatLogic.saveRecentPeer(roomKey);
     await refreshRecentPeers();
     if (!mounted) return;
-    widget.onConnect(handle, pin);
+    widget.onConnect(handle, roomKey);
   }
 
-  void _confirmDeletePeer(String pin) {
+  void _confirmDeletePeer(String roomKey) {
+    final display = ChatLogic.formatRoomDisplay(roomKey);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF141824),
         title: const Text('Confirm Deletion', style: TextStyle(color: Colors.white)),
         content: Text(
-          'Are you sure you want to delete saved room connection $pin?',
+          'Are you sure you want to delete saved room connection "$display"?',
           style: const TextStyle(color: Color(0xFF90A0B0)),
         ),
         actions: [
@@ -103,7 +131,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD32F2F)),
             onPressed: () async {
-              await ChatLogic.deleteRecentPeer(pin);
+              await ChatLogic.deleteRecentPeer(roomKey);
               if (ctx.mounted) {
                 Navigator.of(ctx).pop();
               }
@@ -118,6 +146,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final lastParts = ChatLogic.splitRoomKey(_lastSavedRoomKey);
+    final hasSavedRoom = _lastSavedRoomKey.isNotEmpty;
+
     return Scaffold(
       backgroundColor: const Color(0xFF0B0C10),
       body: SafeArea(
@@ -126,7 +157,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header Title
+              // Header Title + Internal SVG Logo
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -148,7 +179,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               ),
               const SizedBox(height: 14),
 
-              // 1. RustDesk Top ID & Security PIN Card
+              // 1. Active Relay & Last Session Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(14.0),
@@ -163,47 +194,81 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'YOUR DESK ID & PIN',
+                          'ACTIVE RELAY & LAST ROOM',
                           style: TextStyle(
                             color: Color(0xFF90A0B0),
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        Text(
-                          '[ONLINE: ${_activeRelayName.toUpperCase()}]',
-                          style: const TextStyle(
-                            color: Color(0xFF4CAF50),
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
+                        Flexible(
+                          child: Text(
+                            '[ONLINE: ${_activeRelayName.toUpperCase()}]',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFF4CAF50),
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      '849 203 118',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'One-Time Security PIN: $_currentSessionPin',
-                      style: const TextStyle(
-                        color: Color(0xFFB0C0D0),
-                        fontSize: 12,
-                      ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                hasSavedRoom
+                                    ? (lastParts.roomName.isNotEmpty
+                                        ? 'Room: ${lastParts.roomName}'
+                                        : 'Room: ${lastParts.pin}')
+                                    : 'No saved room yet',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                hasSavedRoom
+                                    ? (lastParts.roomName.isNotEmpty
+                                        ? 'Secret PIN: ${lastParts.pin}'
+                                        : 'Legacy Room PIN')
+                                    : 'Enter a Room Name and Secret PIN below to start.',
+                                style: const TextStyle(
+                                  color: Color(0xFFB0C0D0),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (hasSavedRoom)
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF2196F3),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: () => _handleConnectRoom(_lastSavedRoomKey),
+                            child: const Text('Rejoin', style: TextStyle(fontWeight: FontWeight.bold)),
+                          ),
+                      ],
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
 
-              // 2. Control Remote Device Input Card
+              // 2. Create or Join Encrypted Room Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(14.0),
@@ -215,7 +280,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'CONTROL REMOTE DEVICE / ROOM',
+                      'CREATE OR JOIN ENCRYPTED ROOM',
                       style: TextStyle(
                         color: Color(0xFF90A0B0),
                         fontSize: 11,
@@ -227,7 +292,23 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       controller: _handleController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Your Handle (e.g. Alex)',
+                        hintText: 'Your Name / Handle (e.g. Alex)',
+                        hintStyle: const TextStyle(color: Color(0xFF506070)),
+                        filled: true,
+                        fillColor: const Color(0xFF0A0C12),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _roomNameController,
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText: 'Room Name (e.g. workshop)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
                         fillColor: const Color(0xFF0A0C12),
@@ -241,10 +322,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     const SizedBox(height: 10),
                     TextField(
                       controller: _pinController,
-                      keyboardType: TextInputType.number,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Remote Desk ID / 6-Digit PIN',
+                        hintText: 'Secret PIN (e.g. 482910 or phrase)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
                         fillColor: const Color(0xFF0A0C12),
@@ -253,6 +333,19 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           borderRadius: BorderRadius.circular(8),
                           borderSide: BorderSide.none,
                         ),
+                        suffixIcon: IconButton(
+                          tooltip: 'Generate 6-digit Secret PIN',
+                          icon: const Icon(Icons.casino_outlined, color: Color(0xFF4DEAEA), size: 20),
+                          onPressed: _fillGeneratedPin,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Both Room Name and Secret PIN lock the room. Changing either puts you in a separate room.',
+                      style: TextStyle(
+                        color: Color(0xFF708090),
+                        fontSize: 11,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -294,9 +387,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               ),
               const SizedBox(height: 18),
 
-              // 3. Saved Devices & Recent Connections Section
+              // 3. Saved Rooms Section
               const Text(
-                'RECENT SESSIONS / SAVED PEERS',
+                'RECENT ROOMS',
                 style: TextStyle(
                   color: Color(0xFF90A0B0),
                   fontSize: 11,
@@ -314,7 +407,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: const Text(
-                    'No recent connections. Enter a PIN above to connect!',
+                    'No recent rooms. Enter a Room Name & Secret PIN above to connect!',
                     style: TextStyle(color: Color(0xFF708090), fontSize: 13),
                   ),
                 )
@@ -325,8 +418,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   itemCount: _recentPeers.length,
                   itemBuilder: (ctx, idx) {
                     final peer = _recentPeers[idx];
-                    final pin = peer['room_pin'] ?? peer['pin'] ?? '';
+                    final rawKey = peer['room_pin'] ?? peer['pin'] ?? '';
+                    final roomName = peer['room_name'] ?? '';
+                    final pin = peer['pin'] ?? rawKey;
                     final seen = peer['last_seen'] ?? 'Saved Session';
+                    final titleText = roomName.isNotEmpty ? 'Room: $roomName' : 'Room PIN: $pin';
+                    final subtitleText = roomName.isNotEmpty ? 'PIN: $pin • $seen' : 'Last active: $seen';
                     return Card(
                       color: const Color(0xFF11131B),
                       margin: const EdgeInsets.only(bottom: 8.0),
@@ -340,12 +437,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Room PIN: $pin',
+                                    titleText,
                                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Last active: $seen',
+                                    subtitleText,
                                     style: const TextStyle(color: Color(0xFF708090), fontSize: 11),
                                   ),
                                 ],
@@ -357,7 +454,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 foregroundColor: Colors.white,
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                               ),
-                              onPressed: () => _handleConnectRoom(pin),
+                              onPressed: () => _handleConnectRoom(rawKey),
                               child: const Text('Join', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                             ),
                             const SizedBox(width: 8),
@@ -367,7 +464,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 foregroundColor: Colors.white,
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                               ),
-                              onPressed: () => _confirmDeletePeer(pin),
+                              onPressed: () => _confirmDeletePeer(rawKey),
                               child: const Text('Del', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                             ),
                           ],

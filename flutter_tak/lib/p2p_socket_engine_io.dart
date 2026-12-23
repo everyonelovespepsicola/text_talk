@@ -278,7 +278,11 @@ class P2pSocketEngine {
       }
       if (_disposed) return;
       try {
-        final beaconPayload = "TEXTTALK_BEACON:$_activeRoomPin:$_myHandle:${_myLocalIp ?? ''}:$_boundTcpPort";
+        // Broadcast only the room topic hash so plaintext Room Name / Secret PIN never leak on LAN,
+        // and sanitize ':' in handle so beacon field parsing never breaks.
+        final roomTag = ChatLogic.getTopicHash(_activeRoomPin);
+        final safeHandle = _myHandle.replaceAll(':', '_');
+        final beaconPayload = "TEXTTALK_BEACON:$roomTag:$safeHandle:${_myLocalIp ?? ''}:$_boundTcpPort";
         final bytes = utf8.encode(beaconPayload);
         _udpSocket?.send(bytes, InternetAddress("255.255.255.255"), _configuredUdpPort);
       } catch (_) {}
@@ -290,11 +294,14 @@ class P2pSocketEngine {
     final parts = beaconStr.split(":");
     if (parts.length < 5) return;
 
-    final peerPin = parts[1].trim();
-    final declaredIp = parts[3].trim();
-    final peerPort = int.tryParse(parts[4].trim()) ?? tcpPort;
+    final peerTag = parts[1].trim();
+    final declaredIp = parts[parts.length - 2].trim();
+    final peerPort = int.tryParse(parts[parts.length - 1].trim()) ?? tcpPort;
+    final expectedHash = ChatLogic.getTopicHash(_activeRoomPin);
 
-    if (peerPin == _activeRoomPin && declaredIp != _myLocalIp && !_allLocalIps.contains(declaredIp)) {
+    if ((peerTag == expectedHash || peerTag == _activeRoomPin) &&
+        declaredIp != _myLocalIp &&
+        !_allLocalIps.contains(declaredIp)) {
       final targetIp = declaredIp.isNotEmpty ? declaredIp : peerIp;
       _connectToPeerTcpSocket(targetIp, peerPort);
     }

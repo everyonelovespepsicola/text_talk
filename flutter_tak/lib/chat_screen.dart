@@ -430,7 +430,7 @@ class ChatScreenState extends State<ChatScreen> {
     _messages.add(
       ChatMessage(
         sender: "System",
-        text: "Connected to Room ${widget.roomPin}! E2EE Active.",
+        text: "Connected to Room ${ChatLogic.formatRoomDisplay(widget.roomPin)}! E2EE Active.",
         isMe: false,
       ),
     );
@@ -1278,7 +1278,7 @@ class ChatScreenState extends State<ChatScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'PIN: ${widget.roomPin} | User: ${widget.handle}',
+              'Room: ${ChatLogic.formatRoomDisplay(widget.roomPin)} | User: ${widget.handle}',
               style: const TextStyle(color: Color(0xFF4DEAEA), fontSize: 14, fontWeight: FontWeight.bold),
             ),
             Text(
