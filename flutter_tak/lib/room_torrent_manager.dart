@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'chat_logic.dart';
 import 'platform_io.dart';
 
@@ -170,8 +171,20 @@ class RoomTorrentManager extends ChangeNotifier {
   final Map<String, Timer> _stallTimers = {};
   final Map<String, DateTime> _lastNotifyAt = {};
   final List<String>? candidateRootsOverride;
+  final bool usePersistedPaths;
+  bool _disposed = false;
 
-  RoomTorrentManager({this.candidateRootsOverride});
+  static const String _localPathsPrefsKey = 'tt_torrent_local_paths_v1';
+
+  static String _roomTorrentsPrefsKey(String roomPin) {
+    final hash = sha1.convert(utf8.encode(roomPin)).toString();
+    return 'tt_room_torrents_v1_$hash';
+  }
+
+  RoomTorrentManager({
+    this.candidateRootsOverride,
+    bool? usePersistedPaths,
+  }) : usePersistedPaths = usePersistedPaths ?? (candidateRootsOverride == null);
 
   Future<void> _enqueueWrite(String torrentId, Future<void> Function() task) {
     final prev = _writeChains[torrentId] ?? Future<void>.value();
@@ -217,6 +230,201 @@ class RoomTorrentManager extends ChangeNotifier {
     _sendDirectPacket = sendDirectPacket;
     _sendControlPacket = sendControlPacket;
     onTorrentAddedFromPeer = onPeerTorrentAdded;
+    if (usePersistedPaths && roomPin.isNotEmpty) {
+      unawaited(_restoreRoomTorrentsFromPrefs(roomPin));
+    }
+  }
+
+  Future<Map<String, String>> _loadPersistedLocalPaths() async {
+    if (!usePersistedPaths) return const {};
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_localPathsPrefsKey);
+      if (raw == null || raw.isEmpty) return const {};
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> _rememberLocalPath(String torrentId, String? localPath) async {
+    if (!usePersistedPaths ||
+        torrentId.isEmpty ||
+        localPath == null ||
+        localPath.trim().isEmpty ||
+        localPath.startsWith('web-memory://')) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final current = Map<String, String>.from(await _loadPersistedLocalPaths());
+      current.remove(torrentId);
+      current[torrentId] = localPath.trim();
+      while (current.length > 200) {
+        current.remove(current.keys.first);
+      }
+      await prefs.setString(_localPathsPrefsKey, jsonEncode(current));
+    } catch (_) {}
+  }
+
+  Future<void> _forgetPersistedTorrent(String torrentId, {String? roomPin}) async {
+    if (!usePersistedPaths || torrentId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final current = Map<String, String>.from(await _loadPersistedLocalPaths());
+      if (current.remove(torrentId) != null) {
+        await prefs.setString(_localPathsPrefsKey, jsonEncode(current));
+      }
+      if (roomPin != null && roomPin.isNotEmpty) {
+        final key = _roomTorrentsPrefsKey(roomPin);
+        final raw = prefs.getString(key);
+        if (raw != null && raw.isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is List) {
+            final filtered = decoded
+                .whereType<Map>()
+                .where((m) => (m['torrent_id'] ?? '').toString() != torrentId)
+                .toList();
+            await prefs.setString(key, jsonEncode(filtered));
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveRoomTorrentsToPrefs() async {
+    if (!usePersistedPaths || _disposed || _roomPin.isEmpty) return;
+    final roomPinSnapshot = _roomPin;
+    try {
+      final existingEntries = <String, Map<String, dynamic>>{};
+      final prefs = await SharedPreferences.getInstance();
+      final key = _roomTorrentsPrefsKey(roomPinSnapshot);
+      final raw = prefs.getString(key);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final map = Map<String, dynamic>.from(item);
+              final id = (map['torrent_id'] ?? '').toString();
+              if (id.isNotEmpty) existingEntries[id] = map;
+            }
+          }
+        }
+      }
+      for (final t in _torrents) {
+        if (t.state != RoomTorrentState.seeding &&
+            t.state != RoomTorrentState.completed) {
+          continue;
+        }
+        existingEntries[t.torrentId] = {
+          'torrent_id': t.torrentId,
+          'file_name': t.fileName,
+          'file_size': t.fileSize,
+          'piece_size': t.pieceSize,
+          'total_pieces': t.totalPieces,
+          'file_sha256': t.fileSha256,
+          'owner_handle': t.ownerHandle,
+          'owner_client_id': t.ownerClientId,
+          'created_at_ms': t.createdAt.millisecondsSinceEpoch,
+          if (t.isFolder) 'files': t.files.map((e) => e.toJson()).toList(),
+        };
+      }
+      final serialized = existingEntries.values.toList();
+      if (serialized.length > 50) {
+        serialized.removeRange(0, serialized.length - 50);
+      }
+      await prefs.setString(key, jsonEncode(serialized));
+    } catch (_) {}
+  }
+
+  Future<void> _restoreRoomTorrentsFromPrefs(String expectedRoomPin) async {
+    if (!usePersistedPaths || kIsWeb || _disposed || expectedRoomPin.isEmpty) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_roomTorrentsPrefsKey(expectedRoomPin));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+
+      for (final item in decoded.reversed) {
+        if (_disposed || !hasBoundSession || _roomPin != expectedRoomPin) {
+          return;
+        }
+        if (item is! Map) continue;
+        final map = Map<String, dynamic>.from(item);
+        final torrentId = (map['torrent_id'] ?? '').toString().trim();
+        if (torrentId.isEmpty || _byId.containsKey(torrentId)) continue;
+
+        final fileName =
+            ChatLogic.sanitizeFileName((map['file_name'] ?? 'file.bin').toString());
+        final fileSize = map['file_size'] is int
+            ? map['file_size'] as int
+            : int.tryParse('${map['file_size'] ?? 0}') ?? 0;
+        final pieceSize = map['piece_size'] is int
+            ? map['piece_size'] as int
+            : int.tryParse('${map['piece_size'] ?? defaultPieceSize}') ??
+                defaultPieceSize;
+        final totalPieces = map['total_pieces'] is int
+            ? map['total_pieces'] as int
+            : (fileSize > 0 ? (fileSize / pieceSize).ceil() : 0);
+        final fileSha256 = (map['file_sha256'] ?? '').toString();
+        final ownerHandle = (map['owner_handle'] ?? _myHandle).toString();
+        final ownerClientId =
+            (map['owner_client_id'] ?? _localClientId).toString();
+        final createdAtMs = map['created_at_ms'] is int
+            ? map['created_at_ms'] as int
+            : int.tryParse('${map['created_at_ms'] ?? 0}') ?? 0;
+        final parsedFiles = <RoomTorrentFileEntry>[];
+        final rawFiles = map['files'];
+        if (rawFiles is List) {
+          for (final entry in rawFiles) {
+            if (entry is Map) {
+              final parsed =
+                  RoomTorrentFileEntry.fromJson(Map<String, dynamic>.from(entry));
+              if (parsed.relativePath.isNotEmpty) parsedFiles.add(parsed);
+            }
+          }
+        }
+        if (fileSize <= 0 || totalPieces <= 0) continue;
+
+        final candidate = RoomTorrent(
+          torrentId: torrentId,
+          fileName: fileName,
+          fileSize: fileSize,
+          pieceSize: pieceSize,
+          totalPieces: totalPieces,
+          fileSha256: fileSha256,
+          ownerHandle: ownerHandle,
+          ownerClientId: ownerClientId,
+          files: parsedFiles,
+          state: RoomTorrentState.available,
+          createdAt: createdAtMs > 0
+              ? DateTime.fromMillisecondsSinceEpoch(createdAtMs)
+              : null,
+        );
+
+        final verified = await recheckExistingOnDisk(
+          candidate,
+          notifyAndBroadcast: false,
+        );
+        if (!verified ||
+            _disposed ||
+            !hasBoundSession ||
+            _roomPin != expectedRoomPin ||
+            _byId.containsKey(torrentId)) {
+          continue;
+        }
+        _byId[torrentId] = candidate;
+        _torrents.add(candidate);
+        notifyListeners();
+        unawaited(announceTorrent(candidate));
+      }
+    } catch (_) {}
   }
 
   /// Sanitizes a multi-file relative path so peers can never escape the target download folder.
@@ -274,6 +482,8 @@ class RoomTorrentManager extends ChangeNotifier {
       existing.state = RoomTorrentState.seeding;
       existing.seederClientIds.add(_localClientId);
       notifyListeners();
+      unawaited(_rememberLocalPath(torrentId, dirPath));
+      unawaited(_saveRoomTorrentsToPrefs());
       unawaited(announceTorrent(existing));
       return existing;
     }
@@ -300,6 +510,8 @@ class RoomTorrentManager extends ChangeNotifier {
     _byId[torrentId] = torrent;
     _torrents.insert(0, torrent);
     notifyListeners();
+    unawaited(_rememberLocalPath(torrentId, dirPath));
+    unawaited(_saveRoomTorrentsToPrefs());
     await announceTorrent(torrent);
     return torrent;
   }
@@ -343,6 +555,8 @@ class RoomTorrentManager extends ChangeNotifier {
       existing.state = RoomTorrentState.seeding;
       existing.seederClientIds.add(_localClientId);
       notifyListeners();
+      unawaited(_rememberLocalPath(torrentId, existing.localPath));
+      unawaited(_saveRoomTorrentsToPrefs());
       unawaited(announceTorrent(existing));
       return existing;
     }
@@ -369,6 +583,8 @@ class RoomTorrentManager extends ChangeNotifier {
     _byId[torrentId] = torrent;
     _torrents.insert(0, torrent);
     notifyListeners();
+    unawaited(_rememberLocalPath(torrentId, filePath));
+    unawaited(_saveRoomTorrentsToPrefs());
     await announceTorrent(torrent);
     return torrent;
   }
@@ -403,26 +619,47 @@ class RoomTorrentManager extends ChangeNotifier {
   Future<bool> recheckExistingOnDisk(
     RoomTorrent torrent, {
     String? targetPathOverride,
+    bool notifyAndBroadcast = true,
   }) async {
     if (!hasBoundSession || torrent.fileSize <= 0 || torrent.totalPieces <= 0) {
       return false;
     }
 
+    String? rememberedPath;
+    if ((targetPathOverride == null || targetPathOverride.trim().isEmpty) &&
+        usePersistedPaths) {
+      final persisted = await _loadPersistedLocalPaths();
+      final candidate = persisted[torrent.torrentId]?.trim();
+      if (candidate != null && candidate.isNotEmpty) {
+        rememberedPath = candidate;
+      }
+    }
+
     final candidates = <String>[
       if (targetPathOverride != null && targetPathOverride.trim().isNotEmpty)
         targetPathOverride.trim(),
+      if (rememberedPath != null) rememberedPath,
       ...?(candidateRootsOverride),
     ];
     if (candidateRootsOverride == null &&
         (targetPathOverride == null || targetPathOverride.trim().isEmpty)) {
-      candidates.addAll(await getCandidateDownloadRootsImpl());
+      for (final root in await getCandidateDownloadRootsImpl()) {
+        if (!candidates.contains(root)) {
+          candidates.add(root);
+        }
+      }
     }
 
     if (torrent.isFolder) {
+      final exactRoots = <String>{
+        if (targetPathOverride != null && targetPathOverride.trim().isNotEmpty)
+          targetPathOverride.trim(),
+        if (rememberedPath != null) rememberedPath,
+      };
       for (final rootCandidate in candidates) {
         final sep = rootCandidate.contains('\\') ? '\\' : '/';
         final candidateDirs = <String>[
-          if (targetPathOverride != null && rootCandidate == targetPathOverride.trim())
+          if (exactRoots.contains(rootCandidate))
             rootCandidate
           else ...[
             '$rootCandidate$sep${torrent.fileName}',
@@ -466,18 +703,26 @@ class RoomTorrentManager extends ChangeNotifier {
             for (int i = 0; i < torrent.files.length; i++) {
               torrent.files[i].diskPath = resolvedPaths[i];
             }
-            return _markVerifiedCompleteAndSeed(torrent);
+            return _markVerifiedCompleteAndSeed(
+              torrent,
+              notifyAndBroadcast: notifyAndBroadcast,
+            );
           }
         }
       }
       return false;
     }
 
+    final exactFiles = <String>{
+      if (targetPathOverride != null && targetPathOverride.trim().isNotEmpty)
+        targetPathOverride.trim(),
+      if (rememberedPath != null) rememberedPath,
+    };
     for (final candidate in candidates) {
       if (candidate.startsWith('web-memory://')) continue;
       final sep = candidate.contains('\\') ? '\\' : '/';
       final candidatePaths = <String>[
-        if (targetPathOverride != null && candidate == targetPathOverride.trim())
+        if (exactFiles.contains(candidate))
           candidate
         else
           '$candidate$sep${torrent.fileName}',
@@ -491,27 +736,37 @@ class RoomTorrentManager extends ChangeNotifier {
           if (actualHash != torrent.fileSha256) continue;
         }
         torrent.localPath = filePath;
-        return _markVerifiedCompleteAndSeed(torrent);
+        return _markVerifiedCompleteAndSeed(
+          torrent,
+          notifyAndBroadcast: notifyAndBroadcast,
+        );
       }
     }
     return false;
   }
 
-  Future<bool> _markVerifiedCompleteAndSeed(RoomTorrent torrent) async {
+  Future<bool> _markVerifiedCompleteAndSeed(
+    RoomTorrent torrent, {
+    bool notifyAndBroadcast = true,
+  }) async {
     for (int i = 0; i < torrent.totalPieces; i++) {
       torrent.completedPieces.add(i);
     }
     torrent.errorMessage = null;
     torrent.state = RoomTorrentState.completed;
     torrent.seederClientIds.add(_localClientId);
-    notifyListeners();
-    if (hasBoundSession && _sendControlPacket != null) {
-      await _sendControlPacket!({
-        'type': '_torrent_have',
-        'torrent_id': torrent.torrentId,
-        'is_seeding': true,
-        'client_id': _localClientId,
-      });
+    unawaited(_rememberLocalPath(torrent.torrentId, torrent.localPath));
+    if (notifyAndBroadcast) {
+      notifyListeners();
+      unawaited(_saveRoomTorrentsToPrefs());
+      if (hasBoundSession && _sendControlPacket != null) {
+        await _sendControlPacket!({
+          'type': '_torrent_have',
+          'torrent_id': torrent.torrentId,
+          'is_seeding': true,
+          'client_id': _localClientId,
+        });
+      }
     }
     return true;
   }
@@ -614,6 +869,7 @@ class RoomTorrentManager extends ChangeNotifier {
       removed.inMemoryReceiveChunks.clear();
       notifyListeners();
     }
+    unawaited(_forgetPersistedTorrent(torrentId, roomPin: _roomPin));
   }
 
   Future<void> _requestNextWindow(RoomTorrent torrent) async {
@@ -1011,6 +1267,8 @@ class RoomTorrentManager extends ChangeNotifier {
 
     torrent.state = RoomTorrentState.completed;
     torrent.seederClientIds.add(_localClientId);
+    unawaited(_rememberLocalPath(torrent.torrentId, torrent.localPath));
+    unawaited(_saveRoomTorrentsToPrefs());
     notifyListeners();
 
     if (hasBoundSession && _sendControlPacket != null) {
@@ -1053,6 +1311,7 @@ class RoomTorrentManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     for (final timer in _stallTimers.values) {
       timer.cancel();
     }

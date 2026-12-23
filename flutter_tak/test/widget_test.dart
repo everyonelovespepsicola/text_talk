@@ -942,11 +942,12 @@ void main() {
   });
 
   test('RoomTorrentManager seeds multi-chunk disk file, transfers via pull window, and verifies SHA-256', () async {
+    SharedPreferences.setMockInitialValues({});
     final tempDir = Directory.systemTemp.createTempSync('tt_torrent_test_');
     final sourceFile = File('${tempDir.path}/big_archive.7z');
     final destFile = File('${tempDir.path}/downloaded_big_archive.7z');
-    final managerA = RoomTorrentManager();
-    final managerB = RoomTorrentManager();
+    final managerA = RoomTorrentManager(usePersistedPaths: false);
+    final managerB = RoomTorrentManager(usePersistedPaths: false);
 
     try {
       // 300 KB deterministic payload -> 5 pieces at 64 KB each (>1 download window of 4).
@@ -1008,7 +1009,7 @@ void main() {
 
       // Concurrent LAN burst regression test: fire all 5 pieces simultaneously without awaiting between them.
       final burstDest = File('${tempDir.path}/burst_concurrent.7z');
-      final burstManager = RoomTorrentManager();
+      final burstManager = RoomTorrentManager(usePersistedPaths: false);
       burstManager.bindSession(
         roomPin: 'familyline:121231',
         localClientId: 'leech_burst',
@@ -1114,11 +1115,12 @@ void main() {
   test('RoomTorrentManager seeds BEP-3 multi-file folder tree, transfers across piece boundaries, and verifies SHA-256', () async {
     expect(RoomTorrentManager.sanitizeRelativePath('../../Windows/System32/cmd.exe'), 'Windows/System32/cmd.exe');
 
+    SharedPreferences.setMockInitialValues({});
     final tempDir = Directory.systemTemp.createTempSync('tt_folder_torrent_');
     final srcRoot = Directory('${tempDir.path}/src_bundle')..createSync();
     final dstRoot = Directory('${tempDir.path}/dst_bundle');
-    final managerA = RoomTorrentManager();
-    final managerB = RoomTorrentManager();
+    final managerA = RoomTorrentManager(usePersistedPaths: false);
+    final managerB = RoomTorrentManager(usePersistedPaths: false);
 
     try {
       final readmeFile = File('${srcRoot.path}/docs/readme.txt')..createSync(recursive: true);
@@ -1215,7 +1217,8 @@ void main() {
   });
 
   testWidgets('ChatScreen ignores stale cloud _torrent_announce replays from past sessions', (WidgetTester tester) async {
-    final manager = RoomTorrentManager();
+    SharedPreferences.setMockInitialValues({});
+    final manager = RoomTorrentManager(usePersistedPaths: false);
     final chatKey = GlobalKey<ChatScreenState>();
     await tester.pumpWidget(
       MaterialApp(
@@ -1688,6 +1691,164 @@ void main() {
     await tester.tap(find.text('Connect'));
     await tester.pumpAndSettle();
     expect(connectedRoomKey, 'familyline:121231');
+  });
+
+  test('RoomTorrentManager uploader remembers original file and folder paths across leave and rejoin', () async {
+    SharedPreferences.setMockInitialValues({});
+    final tempDir = Directory.systemTemp.createTempSync('tt_uploader_rejoin_');
+    final pickerCacheDir = Directory('${tempDir.path}/picker_cache')..createSync();
+    final unrelatedDlDir = Directory('${tempDir.path}/empty_dl')..createSync();
+
+    try {
+      final photoBytes = Uint8List.fromList(List<int>.generate(140 * 1024, (i) => (i * 11 + 5) & 0xFF));
+      final pickedPhoto = File('${pickerCacheDir.path}/IMG_20261123.jpg');
+      await pickedPhoto.writeAsBytes(photoBytes, flush: true);
+
+      final pickedFolder = Directory('${pickerCacheDir.path}/trip_shots')..createSync();
+      await File('${pickedFolder.path}/sub/shot1.bin').create(recursive: true);
+      await File('${pickedFolder.path}/sub/shot1.bin').writeAsBytes(photoBytes.sublist(0, 70000), flush: true);
+
+      final pcPackets = <Map<String, dynamic>>[];
+      final uploaderInitial = RoomTorrentManager(
+        candidateRootsOverride: [unrelatedDlDir.path],
+        usePersistedPaths: true,
+      );
+      final peerPc = RoomTorrentManager(
+        candidateRootsOverride: [unrelatedDlDir.path],
+        usePersistedPaths: false,
+      );
+
+      uploaderInitial.bindSession(
+        roomPin: 'test5:123456',
+        localClientId: 'power_client',
+        myHandle: 'power',
+        sendDirectPacket: (pkt) async => peerPc.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+        sendControlPacket: (pkt) async {
+          pcPackets.add(pkt);
+          return peerPc.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+        },
+      );
+      peerPc.bindSession(
+        roomPin: 'test5:123456',
+        localClientId: 'pc_client',
+        myHandle: 'Userpc',
+        sendDirectPacket: (pkt) async => true,
+        sendControlPacket: (pkt) async => true,
+      );
+
+      final seededFile = await uploaderInitial.createLocalSeed(
+        fileName: 'IMG_20261123.jpg',
+        filePath: pickedPhoto.path,
+      );
+      final seededFolder = await uploaderInitial.createLocalFolderSeed(
+        dirPath: pickedFolder.path,
+      );
+      expect(seededFile, isNotNull);
+      expect(seededFolder, isNotNull);
+      // Allow fire-and-forget SharedPreferences writes to settle.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      final fileAnnounce = pcPackets.firstWhere(
+        (p) => p['type'] == '_torrent_announce' && p['torrent_id'] == seededFile!.torrentId,
+      );
+      final folderAnnounce = pcPackets.firstWhere(
+        (p) => p['type'] == '_torrent_announce' && p['torrent_id'] == seededFolder!.torrentId,
+      );
+
+      // Uploader exits chat room (clears manager memory) and rejoins later.
+      await uploaderInitial.clearSession();
+      uploaderInitial.dispose();
+
+      final rejoinPackets = <Map<String, dynamic>>[];
+      final uploaderRejoined = RoomTorrentManager(
+        candidateRootsOverride: [unrelatedDlDir.path],
+        usePersistedPaths: true,
+      );
+      uploaderRejoined.bindSession(
+        roomPin: 'test5:123456',
+        localClientId: 'power_client',
+        myHandle: 'power',
+        sendDirectPacket: (pkt) async {
+          rejoinPackets.add(pkt);
+          return true;
+        },
+        sendControlPacket: (pkt) async {
+          rejoinPackets.add(pkt);
+          return true;
+        },
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      // Even before any peer re-announces, both persisted seeded items re-verify at 100%!
+      final restoredFile = uploaderRejoined.getById(seededFile!.torrentId);
+      final restoredFolder = uploaderRejoined.getById(seededFolder!.torrentId);
+      expect(restoredFile, isNotNull);
+      expect(restoredFile!.state, RoomTorrentState.completed);
+      expect(restoredFile.progress, 1.0);
+      expect(restoredFile.localPath, pickedPhoto.path);
+      expect(restoredFolder, isNotNull);
+      expect(restoredFolder!.state, RoomTorrentState.completed);
+      expect(restoredFolder.progress, 1.0);
+      expect(restoredFolder.localPath, pickedFolder.path);
+
+      // Also verify fresh rejoin when receiving _torrent_announce from peer with only local path memory.
+      await uploaderRejoined.clearSession();
+      uploaderRejoined.dispose();
+
+      final uploaderFromAnnounce = RoomTorrentManager(
+        candidateRootsOverride: [unrelatedDlDir.path],
+        usePersistedPaths: true,
+      );
+      // Clear room metadata snapshot so restore only tests the local path lookup during peer announce.
+      final prefs = await SharedPreferences.getInstance();
+      final metaKeys = prefs.getKeys().where((k) => k.startsWith('tt_room_torrents_v1_')).toList();
+      for (final k in metaKeys) {
+        await prefs.remove(k);
+      }
+
+      final announcePackets = <Map<String, dynamic>>[];
+      uploaderFromAnnounce.bindSession(
+        roomPin: 'test5:123456',
+        localClientId: 'power_client',
+        myHandle: 'power',
+        sendDirectPacket: (pkt) async {
+          announcePackets.add(pkt);
+          return true;
+        },
+        sendControlPacket: (pkt) async {
+          announcePackets.add(pkt);
+          return true;
+        },
+      );
+      await uploaderFromAnnounce.handleIncomingPacket({
+        ...fileAnnounce,
+        'client_id': 'pc_client',
+      });
+      await uploaderFromAnnounce.handleIncomingPacket({
+        ...folderAnnounce,
+        'client_id': 'pc_client',
+      });
+
+      final recheckedFile = uploaderFromAnnounce.getById(seededFile.torrentId);
+      final recheckedFolder = uploaderFromAnnounce.getById(seededFolder.torrentId);
+      expect(recheckedFile!.state, RoomTorrentState.completed);
+      expect(recheckedFile.progress, 1.0);
+      expect(recheckedFile.localPath, pickedPhoto.path);
+      expect(recheckedFolder!.state, RoomTorrentState.completed);
+      expect(recheckedFolder.progress, 1.0);
+      expect(recheckedFolder.localPath, pickedFolder.path);
+      expect(announcePackets.where((p) => p['type'] == '_torrent_have').length, 2);
+      expect(announcePackets.any((p) => p['type'] == '_torrent_req'), isFalse);
+
+      await uploaderFromAnnounce.clearSession();
+      await peerPc.clearSession();
+      uploaderFromAnnounce.dispose();
+      peerPc.dispose();
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
   });
 }
 
