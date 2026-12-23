@@ -120,9 +120,10 @@ class ChatLogic {
   static const String keyActiveRelayName = "active_relay_name";
   static const String keyActiveRelayUrl = "active_relay_url";
   static const String keyActivePublicKey = "active_public_key";
+  static const String keyRelayMigratedV2 = "relay_migrated_v2";
   static const String keyHistorySince = "cloud_history_since";
-  static const String defaultRelay = "https://ntfy.envs.net";
-  static const String defaultRelayName = "Public Relay Envs (ntfy.envs.net)";
+  static const String defaultRelay = "https://ntfy.sh";
+  static const String defaultRelayName = "Public Relay (ntfy.sh)";
   static const String defaultPublicKey = "";
   static const String defaultHistorySince = "all";
   static const int _maxSeenIds = 500;
@@ -312,9 +313,26 @@ class ChatLogic {
 
   static Future<Map<String, String>> loadActiveRelay() async {
     final prefs = await SharedPreferences.getInstance();
-    final name = prefs.getString(keyActiveRelayName) ?? defaultRelayName;
-    final url = prefs.getString(keyActiveRelayUrl) ?? defaultRelay;
+    var name = prefs.getString(keyActiveRelayName) ?? defaultRelayName;
+    var url = prefs.getString(keyActiveRelayUrl) ?? defaultRelay;
     final pubKey = prefs.getString(keyActivePublicKey) ?? defaultPublicKey;
+
+    if (prefs.getBool(keyRelayMigratedV2) != true) {
+      final cleanLower = url.trim().toLowerCase().replaceAll(RegExp(r'/+$'), '');
+      final isStaleDefaultOrDead = cleanLower.isEmpty ||
+          cleanLower == 'https://ntfy.envs.net' ||
+          cleanLower == 'https://ntfy.de' ||
+          cleanLower == 'https://ntfy.tchncs.de' ||
+          cleanLower == 'https://ntfy.mstdn.social';
+      if (isStaleDefaultOrDead) {
+        name = defaultRelayName;
+        url = defaultRelay;
+        await prefs.setString(keyActiveRelayName, name);
+        await prefs.setString(keyActiveRelayUrl, url);
+      }
+      await prefs.setBool(keyRelayMigratedV2, true);
+    }
+
     return {"name": name, "url": url, "public_key": pubKey};
   }
 
@@ -564,6 +582,11 @@ class ChatLogic {
 
   static String? lastCloudSendError;
 
+  static bool _isTopicLimitFull429(String body) {
+    final lower = body.toLowerCase();
+    return lower.contains('42904') || lower.contains('total number of topics');
+  }
+
   static Future<_RelayPostStatus> _postToSingleRelay(
     String baseUrl,
     String topic,
@@ -586,6 +609,11 @@ class ChatLogic {
       }
       lastCloudSendError = 'HTTP ${response.statusCode} from $baseUrl';
       if (response.statusCode == 429) {
+        if (_isTopicLimitFull429(response.body)) {
+          lastCloudSendError =
+              'Relay topic limit full (42904) on $baseUrl — switch relay in Settings';
+          return _RelayPostStatus.rateLimited;
+        }
         final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 5;
         final waitMs = (retryAfterSec * 1000).clamp(1500, 6000);
         await Future.delayed(Duration(milliseconds: waitMs));
@@ -602,7 +630,9 @@ class ChatLogic {
           return _RelayPostStatus.ok;
         }
         if (retryRes.statusCode == 429) {
-          lastCloudSendError = 'HTTP 429 rate-limited on $baseUrl (switch relay in Settings)';
+          lastCloudSendError = _isTopicLimitFull429(retryRes.body)
+              ? 'Relay topic limit full (42904) on $baseUrl — switch relay in Settings'
+              : 'HTTP 429 rate-limited on $baseUrl (switch relay in Settings)';
           return _RelayPostStatus.rateLimited;
         }
       }
@@ -713,6 +743,11 @@ class ChatLogic {
 
       if (res.statusCode == 200 || res.statusCode == 201) return true;
       if (res.statusCode == 429) {
+        if (_isTopicLimitFull429(res.body)) {
+          lastCloudSendError =
+              'Relay topic limit full (42904) on $targetBase — switch relay in Settings';
+          return false;
+        }
         final retryAfterSec = int.tryParse(res.headers['retry-after'] ?? '') ?? 2;
         final waitMs = (retryAfterSec * 1000).clamp(500, 5000);
         await Future.delayed(Duration(milliseconds: waitMs));
@@ -949,7 +984,11 @@ class ChatLogic {
               }
             } else {
               streamOpen = false;
-              await runCatchUpPoll();
+              if (response.statusCode == 429) {
+                await Future.delayed(const Duration(seconds: 8));
+              } else {
+                await runCatchUpPoll();
+              }
             }
           } catch (_) {
             streamOpen = false;

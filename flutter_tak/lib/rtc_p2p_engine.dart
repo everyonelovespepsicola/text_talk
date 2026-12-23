@@ -224,13 +224,14 @@ class RtcP2pEngine {
   }
 
   void _scheduleIceFlush(_RtcPeerSession session) {
-    if (session.pendingOutgoingIce.length >= 12) {
+    if (session.pendingOutgoingIce.length >= 24) {
       session.iceFlushTimer?.cancel();
       session.iceFlushTimer = null;
       unawaited(_flushIceBatch(session));
       return;
     }
-    session.iceFlushTimer ??= Timer(const Duration(milliseconds: 350), () {
+    // 800ms batch window bundles host + STUN candidates into ~1 signaling POST per peer.
+    session.iceFlushTimer ??= Timer(const Duration(milliseconds: 800), () {
       session.iceFlushTimer = null;
       unawaited(_flushIceBatch(session));
     });

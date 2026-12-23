@@ -727,6 +727,23 @@ void main() {
     expect(connectedHandle, 'Alex');
     expect(connectedRoomKey, 'workshop:482910');
   });
+
+  test('loadActiveRelay migrates stale ntfy.envs.net default to ntfy.sh once', () async {
+    SharedPreferences.setMockInitialValues({
+      ChatLogic.keyActiveRelayName: 'Public Relay Envs (ntfy.envs.net)',
+      ChatLogic.keyActiveRelayUrl: 'https://ntfy.envs.net',
+    });
+
+    final migrated = await ChatLogic.loadActiveRelay();
+    expect(migrated['url'], 'https://ntfy.sh');
+    expect(migrated['name'], 'Public Relay (ntfy.sh)');
+
+    // Subsequent manual override by the user is preserved.
+    await ChatLogic.saveActiveRelay('Custom Private', 'https://my-ntfy.example.com');
+    final custom = await ChatLogic.loadActiveRelay();
+    expect(custom['url'], 'https://my-ntfy.example.com');
+    expect(custom['name'], 'Custom Private');
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

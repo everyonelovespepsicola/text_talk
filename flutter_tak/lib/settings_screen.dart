@@ -382,8 +382,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Builder(
                       builder: (context) {
                         final presetOptions = [
-                          "Public Relay Envs (ntfy.envs.net)",
                           "Public Relay (ntfy.sh)",
+                          "Public Relay Envs (ntfy.envs.net)",
                           "Public Relay Europe (ntfy.de)",
                           "Public Relay Community (ntfy.tchncs.de)",
                           "Custom Private Server...",

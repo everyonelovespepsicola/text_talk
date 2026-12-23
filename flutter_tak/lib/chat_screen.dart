@@ -594,7 +594,7 @@ class ChatScreenState extends State<ChatScreen> {
       }
     }
 
-    // 1. When receiving a recent non-chunk message (text/file), reply with reverse ACK confirmation packet
+    // 1. When receiving a recent non-chunk message (text/file), reply with reverse ACK over direct P2P only (avoids doubling ntfy requests).
     if (isRecent &&
         type != 'ack' &&
         type != 'ack_ack' &&
@@ -603,13 +603,15 @@ class ChatScreenState extends State<ChatScreen> {
         msgId.toString().isNotEmpty &&
         !msgId.toString().startsWith('join_') &&
         (_isLanGateway || source == 'lan')) {
-      final ackPacket = {
-        "type": "ack",
-        "sender": widget.handle,
-        "msg_id": msgId,
-        "client_id": _effectiveClientId,
-      };
-      _sendDirectOrCloud(ackPacket);
+      if (_hasAnyDirectP2p) {
+        final ackPacket = {
+          "type": "ack",
+          "sender": widget.handle,
+          "msg_id": msgId,
+          "client_id": _effectiveClientId,
+        };
+        _sendDirectAll(ackPacket);
+      }
 
       // Start a 3.5s detection timer for ACK-ACK confirmation
       _pendingAckAckTimers[msgId.toString()]?.cancel();
