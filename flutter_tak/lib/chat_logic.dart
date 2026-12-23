@@ -649,6 +649,27 @@ class ChatLogic {
     return out.toString();
   }
 
+  static String _encodeMagnetRoomSecret(String roomKey) {
+    final b64NoPad = base64UrlEncode(utf8.encode(roomKey)).replaceAll('=', '');
+    final reversed = String.fromCharCodes(b64NoPad.codeUnits.reversed);
+    return '~$reversed';
+  }
+
+  static String _decodeMagnetRoomSecret(String rawSecret) {
+    final clean = rawSecret.trim();
+    if (!clean.startsWith('~')) {
+      return clean;
+    }
+    final reversed = clean.substring(1);
+    if (reversed.isEmpty) return '';
+    var b64 = String.fromCharCodes(reversed.codeUnits.reversed);
+    final mod = b64.length % 4;
+    if (mod != 0) {
+      b64 = b64.padRight(b64.length + (4 - mod), '=');
+    }
+    return utf8.decode(base64Url.decode(b64));
+  }
+
   /// Builds a shareable Magnet URI anchored to the fixed Room Name + Secret PIN swarm.
   static String buildMagnetUri(
     String roomKey, {
@@ -656,17 +677,15 @@ class ChatLogic {
     bool includeRoomSecret = true,
   }) {
     final cleanKey = roomKey.trim();
-    final parts = splitRoomKey(cleanKey);
     final hashHex = getSwarmInfoHashHex(cleanKey);
-    final displayName = parts.roomName.isNotEmpty ? parts.roomName : 'texttalk-room';
     final trList = (trackers != null && trackers.isNotEmpty)
         ? trackers
         : defaultSwarmTrackers;
     final params = <String>[
       'xt=urn:btih:$hashHex',
-      'dn=${Uri.encodeQueryComponent(displayName)}',
+      'dn=texttalk-room',
       if (includeRoomSecret && cleanKey.isNotEmpty)
-        'x.tt=${Uri.encodeQueryComponent(cleanKey)}',
+        'x.tt=${_encodeMagnetRoomSecret(cleanKey)}',
       for (final tr in trList) 'tr=${Uri.encodeQueryComponent(tr)}',
     ];
     return 'magnet:?${params.join('&')}';
@@ -682,13 +701,15 @@ class ChatLogic {
       final query = trimmed.substring('magnet:?'.length);
       final params = Uri.splitQueryString(query);
       final multi = Uri(query: query).queryParametersAll;
-      final secretKey = (params['x.tt'] ?? '').trim();
+      final rawSecret = (params['x.tt'] ?? '').trim();
       final dn = (params['dn'] ?? '').trim();
       final trackers = (multi['tr'] ?? const <String>[])
           .map((e) => e.trim())
           .where((e) => e.startsWith('wss://') || e.startsWith('ws://'))
           .toList();
-      if (secretKey.isNotEmpty) {
+      if (rawSecret.isNotEmpty) {
+        final secretKey = _decodeMagnetRoomSecret(rawSecret);
+        if (secretKey.isEmpty) return null;
         final parts = splitRoomKey(secretKey);
         return (
           roomKey: secretKey,

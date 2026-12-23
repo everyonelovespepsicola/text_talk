@@ -772,6 +772,14 @@ void main() {
       trackers: ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'],
     );
     expect(magnet.startsWith('magnet:?xt=urn:btih:'), isTrue);
+    expect(magnet.contains('familyline'), isFalse);
+    expect(magnet.contains('&dn=texttalk-room&'), isTrue);
+    final xtt = Uri.splitQueryString(magnet.substring('magnet:?'.length))['x.tt']!;
+    expect(xtt.startsWith('~'), isTrue);
+    expect(xtt.contains('familyline'), isFalse);
+    expect(xtt.contains('121231'), isFalse);
+    expect(xtt.contains('%3A'), isFalse);
+    expect(xtt.contains('='), isFalse);
 
     final parsed = ChatLogic.parseMagnetUri(magnet);
     expect(parsed, isNotNull);
@@ -779,6 +787,13 @@ void main() {
     expect(parsed.roomName, 'familyline');
     expect(parsed.pin, '121231');
     expect(parsed.trackers, containsAll(['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev']));
+
+    // Backward-compatible with legacy unencoded x.tt links.
+    final legacyParsed = ChatLogic.parseMagnetUri(
+      'magnet:?xt=urn:btih:$hash1&dn=test3&x.tt=test3%3A123456&tr=wss%3A%2F%2Ftracker.openwebtorrent.com',
+    );
+    expect(legacyParsed, isNotNull);
+    expect(legacyParsed!.roomKey, 'test3:123456');
   });
 
   test('SwarmTrackerEngine exchanges E2EE offers/answers via WebTorrent tracker protocol', () async {
