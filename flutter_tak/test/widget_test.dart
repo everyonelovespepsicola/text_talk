@@ -898,6 +898,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('TORRENT SWARM SIGNALING'), findsOneWidget);
+    expect(find.textContaining('Torrent Swarm (Default - WebTorrent + LAN)'), findsOneWidget);
+    expect(find.textContaining('Torrent Swarm (All wss:// Trackers - Default)'), findsOneWidget);
     expect(find.text('Scan Trackers & Relays'), findsOneWidget);
   });
 }

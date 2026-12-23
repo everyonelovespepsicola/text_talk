@@ -22,8 +22,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _portController = TextEditingController(text: "21116");
   final TextEditingController _pubkeyController = TextEditingController();
   final TextEditingController _historySinceController = TextEditingController(text: ChatLogic.defaultHistorySince);
+  static const String _swarmAllPreset = "Torrent Swarm (All wss:// Trackers - Default)";
+  static const String _swarmOpenWtPreset = "Torrent Tracker: OpenWebTorrent (wss://)";
+  static const String _swarmDevWtPreset = "Torrent Tracker: WebTorrent Dev (wss://)";
+
   String _pingStatus = "Click Ping to test relay";
-  String _selectedPreset = ChatLogic.defaultRelayName;
+  String _selectedPreset = _swarmAllPreset;
   bool _useSwarmTrackers = true;
   bool _isScanningNodes = false;
   final Map<String, ({bool ok, String detail})> _scanResults = {};
@@ -32,7 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _activeRelayUrl = ChatLogic.defaultRelay;
   String _activeRelayName = ChatLogic.defaultRelayName;
-  String _selectedNetworkMode = "Auto"; // Options: Auto, HTTP, DNS, Local Wi-Fi
+  String _selectedNetworkMode = "Swarm"; // Options: Swarm, Auto, HTTP, DNS, Local Wi-Fi
 
   @override
   void initState() {
@@ -54,29 +58,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final themeCity = await ChatLogic.loadThemeCity();
     final historySince = await ChatLogic.loadHistorySince();
     final useSwarm = await ChatLogic.loadUseSwarmTrackers();
+    final trackers = await ChatLogic.loadSwarmTrackers();
     if (!mounted) return;
     setState(() {
       _selectedCityTheme = themeCity;
       _useSwarmTrackers = useSwarm;
+      _selectedNetworkMode = useSwarm ? "Swarm" : "HTTP";
       _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
       if (_pubkeyController.text.isEmpty && activeRelay['public_key'] != null) {
         _pubkeyController.text = activeRelay['public_key']!;
       }
-      if (_selectedPreset != _activeRelayName) {
+      if (useSwarm) {
+        if (trackers.length == 1 && trackers.first.contains('openwebtorrent')) {
+          _selectedPreset = _swarmOpenWtPreset;
+        } else if (trackers.length == 1 && trackers.first.contains('webtorrent.dev')) {
+          _selectedPreset = _swarmDevWtPreset;
+        } else {
+          _selectedPreset = _swarmAllPreset;
+        }
+      } else if (_selectedPreset != _activeRelayName) {
         _selectedPreset = _activeRelayName;
       }
     });
   }
 
-  void _onNetworkModeChanged(String? val) {
+  Future<void> _onNetworkModeChanged(String? val) async {
     if (val == null) return;
     setState(() {
       _selectedNetworkMode = val;
     });
-    if (val == "Auto") {
+    if (val == "Swarm" || val == "Auto") {
       ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
+      setState(() => _useSwarmTrackers = true);
+      await ChatLogic.saveUseSwarmTrackers(true);
     } else if (val == "DNS") {
       // Dormant: DNS Stealth is hidden/disconnected unless enableDnsStealthMode is enabled.
       ChatLogic.activeEnvironment = ChatLogic.enableDnsStealthMode
@@ -86,10 +102,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ChatLogic.activeEnvironment = NetworkEnvironment.localWifi;
     } else if (val == "HTTP") {
       ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
+      setState(() {
+        _useSwarmTrackers = false;
+        _selectedPreset = _activeRelayName;
+      });
+      await ChatLogic.saveUseSwarmTrackers(false);
     }
+    if (!mounted) return;
     widget.onSettingsChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('📡 Network Mode Forced: $val')),
+      SnackBar(content: Text('📡 Network Mode Set: $val')),
     );
   }
 
@@ -127,6 +149,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _onPresetSelected(String? val) async {
     if (val == null) return;
+    if (val == _swarmAllPreset || val == _swarmOpenWtPreset || val == _swarmDevWtPreset) {
+      final trackers = val == _swarmOpenWtPreset
+          ? ['wss://tracker.openwebtorrent.com']
+          : (val == _swarmDevWtPreset
+              ? ['wss://tracker.webtorrent.dev']
+              : ChatLogic.defaultSwarmTrackers);
+      setState(() {
+        _selectedPreset = val;
+        _useSwarmTrackers = true;
+        _selectedNetworkMode = "Swarm";
+      });
+      await ChatLogic.saveUseSwarmTrackers(true);
+      await ChatLogic.saveSwarmTrackers(trackers);
+      await ChatLogic.saveActiveRelay(ChatLogic.defaultRelayName, ChatLogic.defaultRelay);
+      if (!mounted) return;
+      widget.onSettingsChanged?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('🧲 Active Transport Saved: $val')),
+      );
+      return;
+    }
+
     String url = ChatLogic.defaultRelay;
     if (val.contains("ntfy.de")) {
       url = "https://ntfy.de";
@@ -470,7 +514,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             dense: true,
                             activeColor: const Color(0xFF4DEAEA),
                             contentPadding: EdgeInsets.zero,
-                            title: const Text('⚡ Auto (Smart Network Probe)', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                            title: const Text('🧲 Torrent Swarm (Default - WebTorrent + LAN)', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                            subtitle: const Text('Decentralized wss:// trackers + LAN P2P + cloud fallback', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                            value: 'Swarm',
+                            groupValue: _selectedNetworkMode,
+                            onChanged: _onNetworkModeChanged,
+                          ),
+                          RadioListTile<String>(
+                            dense: true,
+                            activeColor: const Color(0xFF4DEAEA),
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('⚡ Auto (Smart Network Probe)', style: TextStyle(color: Colors.white, fontSize: 13)),
                             subtitle: const Text('Probes network on launch & auto-selects optimal route', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
                             value: 'Auto',
                             groupValue: _selectedNetworkMode,
@@ -480,8 +534,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             dense: true,
                             activeColor: const Color(0xFF2196F3),
                             contentPadding: EdgeInsets.zero,
-                            title: const Text('🌐 HTTP / Cloud Relay', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            subtitle: const Text('Standard web stream over ports 80/443', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
+                            title: const Text('🌐 HTTP / Cloud Relay Only', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            subtitle: const Text('Disable Torrent Swarm & use HTTP ntfy relay below', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
                             value: 'HTTP',
                             groupValue: _selectedNetworkMode,
                             onChanged: _onNetworkModeChanged,
@@ -528,13 +582,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Active Relay Preset Profile:',
+                      'Active Swarm / Relay Preset Profile:',
                       style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
                     ),
                     const SizedBox(height: 6),
                     Builder(
                       builder: (context) {
                         final presetOptions = [
+                          _swarmAllPreset,
+                          _swarmOpenWtPreset,
+                          _swarmDevWtPreset,
                           "Public Relay (ntfy.sh)",
                           "Public Relay Envs (ntfy.envs.net)",
                           "Public Relay Europe (ntfy.de)",
