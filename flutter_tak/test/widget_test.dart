@@ -1308,6 +1308,74 @@ void main() {
       }
     }
   });
+
+  test('ChatLogic.formatMessageTimestamp shows time today and date+time for previous days', () {
+    final now = DateTime(2026, 12, 23, 14, 30);
+
+    expect(
+      ChatLogic.formatMessageTimestamp(DateTime(2026, 12, 23, 8, 5), now: now),
+      '8:05 AM',
+    );
+    expect(
+      ChatLogic.formatMessageTimestamp(DateTime(2026, 12, 23, 0, 0), now: now),
+      '12:00 AM',
+    );
+    expect(
+      ChatLogic.formatMessageTimestamp(DateTime(2026, 12, 23, 12, 9), now: now),
+      '12:09 PM',
+    );
+    expect(
+      ChatLogic.formatMessageTimestamp(DateTime(2026, 12, 22, 21, 5), now: now),
+      'Dec 22, 9:05 PM',
+    );
+    expect(
+      ChatLogic.formatMessageTimestamp(DateTime(2025, 12, 22, 9, 15), now: now),
+      'Dec 22, 2025, 9:15 AM',
+    );
+  });
+
+  testWidgets('ChatScreen renders timestamps on System, Joined room, and text bubbles', (WidgetTester tester) async {
+    final manager = RoomTorrentManager(candidateRootsOverride: const []);
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Alex',
+          roomPin: 'familyline:121231',
+          torrentManager: manager,
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // System "Connected to Room..." bubble should already show today's formatted timestamp.
+    final systemMsg = chatKey.currentState!.debugMessages.first;
+    final systemTsLabel = ChatLogic.formatMessageTimestamp(systemMsg.timestamp);
+    expect(find.text('Connected to Room familyline (121231)! E2EE Active.'), findsOneWidget);
+    expect(find.text(systemTsLabel), findsOneWidget);
+
+    // Peer "Joined the chat room!" bubble from yesterday shows date and time.
+    final yesterday = DateTime.now().subtract(const Duration(days: 1));
+    final yesterdayTs = DateTime(yesterday.year, yesterday.month, yesterday.day, 15, 7);
+    await chatKey.currentState!.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'join_peer_1',
+      'sender': 'PhonePure',
+      'text': '👋 Joined the chat room!',
+      'timestamp': yesterdayTs.millisecondsSinceEpoch,
+      'client_id': 'c_phone_pure',
+    }, source: 'lan');
+    await tester.pump();
+
+    expect(find.text('👋 Joined the chat room!'), findsOneWidget);
+    expect(find.text(ChatLogic.formatMessageTimestamp(yesterdayTs)), findsOneWidget);
+
+    await manager.clearSession();
+    manager.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

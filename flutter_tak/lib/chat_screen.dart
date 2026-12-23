@@ -191,6 +191,7 @@ class ChatScreenState extends State<ChatScreen> {
           isFile: true,
           fileName: torrent.fileName,
           torrentId: torrent.torrentId,
+          timestamp: torrent.createdAt,
         ));
       },
     );
@@ -587,6 +588,7 @@ class ChatScreenState extends State<ChatScreen> {
       "msg_id": joinMsgId,
       "sender": widget.handle,
       "text": "👋 Joined the chat room!",
+      "timestamp": DateTime.now().millisecondsSinceEpoch,
       "client_id": _effectiveClientId,
     };
     _processedMeshFingerprints.add("text_$joinMsgId");
@@ -893,6 +895,7 @@ class ChatScreenState extends State<ChatScreen> {
           text: text,
           isMe: false,
           status: MessageStatus.delivered,
+          timestamp: ChatLogic.extractPacketTimestamp(packet),
         ),
       );
     } else if (type == 'file_offer') {
@@ -908,6 +911,7 @@ class ChatScreenState extends State<ChatScreen> {
         isMe: false,
         isFile: true,
         fileName: name,
+        timestamp: ChatLogic.extractPacketTimestamp(packet),
       );
       if (fileId.isNotEmpty) {
         _incomingMsgMap[fileId] = offerMsg;
@@ -994,6 +998,7 @@ class ChatScreenState extends State<ChatScreen> {
           isMe: false,
           isFile: true,
           fileName: name,
+          timestamp: ChatLogic.extractPacketTimestamp(packet),
         );
         _incomingMsgMap[fileId] = rxMsg;
         _addMessage(rxMsg);
@@ -1078,6 +1083,7 @@ class ChatScreenState extends State<ChatScreen> {
             isFile: true,
             fileName: name,
             filePath: savedPath.isNotEmpty ? savedPath : null,
+            timestamp: ChatLogic.extractPacketTimestamp(packet),
           ),
         );
       }
@@ -1108,13 +1114,15 @@ class ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
 
     _textController.clear();
-    final msgId = "msg_${DateTime.now().microsecondsSinceEpoch}";
+    final sentAt = DateTime.now();
+    final msgId = "msg_${sentAt.microsecondsSinceEpoch}";
     final myMsg = ChatMessage(
       id: msgId,
       sender: widget.handle,
       text: text,
       isMe: true,
       status: MessageStatus.sending,
+      timestamp: sentAt,
     );
     _addMessage(myMsg);
 
@@ -1125,6 +1133,7 @@ class ChatScreenState extends State<ChatScreen> {
       "msg_id": msgId,
       "sender": widget.handle,
       "text": text,
+      "timestamp": sentAt.millisecondsSinceEpoch,
       "p2p_candidates": _p2pSocketEngine.getLocalCandidates(),
       "client_id": _effectiveClientId,
       "feed_author": _effectiveClientId,
@@ -1266,6 +1275,7 @@ class ChatScreenState extends State<ChatScreen> {
       filePath: torrent.localPath,
       torrentId: torrent.torrentId,
       status: MessageStatus.sent,
+      timestamp: torrent.createdAt,
     ));
   }
 
@@ -1306,7 +1316,8 @@ class ChatScreenState extends State<ChatScreen> {
 
         if (fileBytes == null || fileBytes.isEmpty) return;
 
-        final fileId = "file_${DateTime.now().millisecondsSinceEpoch}";
+        final sentAt = DateTime.now();
+        final fileId = "file_${sentAt.millisecondsSinceEpoch}";
         final safeName = ChatLogic.sanitizeFileName(fileName);
         final txMsg = ChatMessage(
           sender: widget.handle,
@@ -1315,6 +1326,7 @@ class ChatScreenState extends State<ChatScreen> {
           isFile: true,
           fileName: safeName,
           filePath: file.path,
+          timestamp: sentAt,
         );
         _addMessage(txMsg);
 
@@ -1324,6 +1336,7 @@ class ChatScreenState extends State<ChatScreen> {
           "file_id": fileId,
           "file_name": safeName,
           "file_bytes": fileBytes,
+          "timestamp": sentAt.millisecondsSinceEpoch,
           "client_id": _effectiveClientId,
         };
 
@@ -1756,31 +1769,9 @@ class ChatScreenState extends State<ChatScreen> {
                               ),
                             ),
                             const SizedBox(height: 2),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    msg.text,
-                                    style: const TextStyle(color: Colors.white, fontSize: 14),
-                                  ),
-                                ),
-                                if (msg.isMe) ...[
-                                  const SizedBox(width: 6),
-                                  if (msg.status == MessageStatus.sending)
-                                    const SizedBox(
-                                      width: 10,
-                                      height: 10,
-                                      child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70),
-                                    )
-                                  else if (msg.status == MessageStatus.sent)
-                                    const Icon(Icons.check, size: 14, color: Colors.white70)
-                                  else if (msg.status == MessageStatus.delivered)
-                                    const Icon(Icons.done_all, size: 14, color: Color(0xFF00FF66))
-                                  else if (msg.status == MessageStatus.failed)
-                                    const Icon(Icons.error_outline, size: 14, color: Color(0xFFFF5252)),
-                                ],
-                              ],
+                            Text(
+                              msg.text,
+                              style: const TextStyle(color: Colors.white, fontSize: 14),
                             ),
                             if (linkedTorrent != null) ...[
                               const SizedBox(height: 4),
@@ -1831,6 +1822,36 @@ class ChatScreenState extends State<ChatScreen> {
                                 ],
                               ),
                             ],
+                            const SizedBox(height: 3),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    ChatLogic.formatMessageTimestamp(msg.timestamp),
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                                if (msg.isMe) ...[
+                                  const SizedBox(width: 5),
+                                  if (msg.status == MessageStatus.sending)
+                                    const SizedBox(
+                                      width: 10,
+                                      height: 10,
+                                      child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white70),
+                                    )
+                                  else if (msg.status == MessageStatus.sent)
+                                    const Icon(Icons.check, size: 14, color: Colors.white70)
+                                  else if (msg.status == MessageStatus.delivered)
+                                    const Icon(Icons.done_all, size: 14, color: Color(0xFF00FF66))
+                                  else if (msg.status == MessageStatus.failed)
+                                    const Icon(Icons.error_outline, size: 14, color: Color(0xFFFF5252)),
+                                ],
+                              ],
+                            ),
                           ],
                         ),
                       ),

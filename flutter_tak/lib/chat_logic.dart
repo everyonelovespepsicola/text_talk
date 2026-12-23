@@ -1487,4 +1487,54 @@ class ChatLogic {
     list.removeWhere((p) => p.trim() == target || p.trim().isEmpty);
     await prefs.setStringList(keyRecentPeers, list);
   }
+
+  /// Formats a chat message timestamp in local time:
+  /// - Same calendar day -> time only (e.g. `8:23 AM`)
+  /// - Yesterday or earlier this year -> date and time (e.g. `Dec 22, 8:23 AM`)
+  /// - Previous year -> date with year and time (e.g. `Dec 22, 2025, 8:23 AM`)
+  static String formatMessageTimestamp(DateTime timestamp, {DateTime? now}) {
+    final localTs = timestamp.toLocal();
+    final localNow = (now ?? DateTime.now()).toLocal();
+
+    final period = localTs.hour >= 12 ? 'PM' : 'AM';
+    final hour12 = localTs.hour % 12 == 0 ? 12 : localTs.hour % 12;
+    final minute = localTs.minute.toString().padLeft(2, '0');
+    final timePart = '$hour12:$minute $period';
+
+    final isToday = localTs.year == localNow.year &&
+        localTs.month == localNow.month &&
+        localTs.day == localNow.day;
+    if (isToday) {
+      return timePart;
+    }
+
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final monthLabel = months[localTs.month - 1];
+    if (localTs.year == localNow.year) {
+      return '$monthLabel ${localTs.day}, $timePart';
+    }
+    return '$monthLabel ${localTs.day}, ${localTs.year}, $timePart';
+  }
+
+  /// Extracts a local [DateTime] from a packet's `timestamp` or relay metadata.
+  static DateTime extractPacketTimestamp(Map<String, dynamic> packet) {
+    final rawTs = packet['timestamp'];
+    final intTs = rawTs is int ? rawTs : int.tryParse(rawTs?.toString() ?? '');
+    if (intTs != null && intTs > 1000000000000) {
+      return DateTime.fromMillisecondsSinceEpoch(intTs).toLocal();
+    }
+    if (intTs != null && intTs > 1000000000) {
+      return DateTime.fromMillisecondsSinceEpoch(intTs * 1000).toLocal();
+    }
+    final relayTime = packet['_relay_time'];
+    final intRelay =
+        relayTime is int ? relayTime : int.tryParse(relayTime?.toString() ?? '');
+    if (intRelay != null && intRelay > 1000000000) {
+      return DateTime.fromMillisecondsSinceEpoch(intRelay * 1000).toLocal();
+    }
+    return DateTime.now();
+  }
 }
