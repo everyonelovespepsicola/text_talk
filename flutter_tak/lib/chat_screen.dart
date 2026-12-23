@@ -640,6 +640,17 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
+    final isRecent = relayTime == null ||
+        ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 45;
+
+    // Never replay stale cloud history for ephemeral peer-to-peer control, torrent, or LAN topology state.
+    if (source == 'cloud' &&
+        !isRecent &&
+        (type.startsWith('_torrent_') || type.startsWith('_feed_') || type == '_lan_state')) {
+      return;
+    }
+
     if (type.startsWith('_torrent_')) {
       final targetId = (packet['target_id'] ?? '').toString();
       if (_isLanGateway && (targetId.isEmpty || targetId != _effectiveClientId)) {
@@ -730,10 +741,6 @@ class ChatScreenState extends State<ChatScreen> {
       _refreshConnectionStatusText();
       return;
     }
-
-    final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
-    final isRecent = relayTime == null ||
-        ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 45;
 
     if (source == 'rtc' &&
         isRecent &&

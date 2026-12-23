@@ -1179,6 +1179,47 @@ void main() {
     expect(find.text('Send File'), findsOneWidget);
     expect(find.text('Send Folder (Torrent Swarm)'), findsOneWidget);
   });
+
+  testWidgets('ChatScreen ignores stale cloud _torrent_announce replays from past sessions', (WidgetTester tester) async {
+    final manager = RoomTorrentManager();
+    final chatKey = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Alex',
+          roomPin: 'familyline:121231',
+          torrentManager: manager,
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final staleUnixTime = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 3600; // 1 hour ago
+    await chatKey.currentState!.debugProcessIncomingPacket({
+      'type': '_torrent_announce',
+      'torrent_id': 'deadbeef0123456789abcdef0123456789abcdef',
+      'file_name': 'old_session_ghost.exe',
+      'file_size': 95000000,
+      'piece_size': 65536,
+      'total_pieces': 1450,
+      'file_sha256': 'abc123',
+      'owner_handle': 'AlexOld',
+      'owner_client_id': 'c_old_ghost_session',
+      'is_seeding': true,
+      'client_id': 'c_old_ghost_session',
+      '_relay_time': staleUnixTime,
+    }, source: 'cloud');
+    await tester.pump();
+
+    expect(manager.torrents, isEmpty);
+    expect(chatKey.currentState!.debugMessages.any((m) => m.text.contains('old_session_ghost.exe')), isFalse);
+
+    await manager.clearSession();
+    manager.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {
