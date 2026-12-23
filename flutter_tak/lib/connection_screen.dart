@@ -212,6 +212,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           return;
         }
         roomKey = parsedMagnet.roomKey;
+        final parts = ChatLogic.splitRoomKey(roomKey);
+        if (parts.roomName.isNotEmpty) {
+          _roomNameController.text = parts.roomName;
+          _pinController.text = parts.pin;
+        }
         if (parsedMagnet.trackers.isNotEmpty) {
           await ChatLogic.saveSwarmTrackers(parsedMagnet.trackers);
         }
@@ -370,13 +375,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     TextField(
                       controller: _roomNameController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
-                      onChanged: (val) {
-                        if (val.toLowerCase().contains('magnet:?')) {
-                          _tryApplyMagnetInput(val, showFeedback: true);
-                        } else {
-                          _pendingMagnetTrackers = const [];
-                        }
-                      },
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _handleConnectRoom(),
                       decoration: InputDecoration(
                         hintText: 'Room Name or Magnet (e.g. workshop or magnet:?...)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
@@ -398,11 +398,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     TextField(
                       controller: _pinController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
-                      onChanged: (val) {
-                        if (val.toLowerCase().contains('magnet:?')) {
-                          _tryApplyMagnetInput(val, showFeedback: true);
-                        }
-                      },
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _handleConnectRoom(),
                       decoration: InputDecoration(
                         hintText: 'Secret PIN (e.g. 482910 or phrase)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),

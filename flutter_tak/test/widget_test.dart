@@ -1645,18 +1645,18 @@ void main() {
     final freshFields = find.byType(TextField);
     await tester.enterText(freshFields.at(1), fileMagnet);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('"test01" (btih:9c2961779f)'), findsOneWidget);
-
     await tester.tap(find.text('Connect'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('"test01" (btih:9c2961779f)'), findsOneWidget);
     expect(connectedRoomKey, isNull);
 
-    // Pasting a room magnet even with leftover text in the box or inside Secret PIN still unpacks & connects.
+    // Simulate ADB char-by-char typing: mid-typing does not mutate fields; Connect unpacks the full magnet cleanly.
     final roomMagnetWithPrefix = 'oldprefix$magnet';
     await tester.enterText(freshFields.at(1), roomMagnetWithPrefix);
     await tester.pump();
+    expect(tester.widget<TextField>(freshFields.at(1)).controller?.text, roomMagnetWithPrefix);
+    expect(tester.widget<TextField>(freshFields.at(2)).controller?.text, '');
     await tester.tap(find.text('Connect'));
     await tester.pumpAndSettle();
     expect(connectedRoomKey, 'familyline:121231');
