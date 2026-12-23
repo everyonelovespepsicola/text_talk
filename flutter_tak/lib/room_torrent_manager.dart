@@ -169,6 +169,9 @@ class RoomTorrentManager extends ChangeNotifier {
   final Map<String, int> _seederCursor = {};
   final Map<String, Timer> _stallTimers = {};
   final Map<String, DateTime> _lastNotifyAt = {};
+  final List<String>? candidateRootsOverride;
+
+  RoomTorrentManager({this.candidateRootsOverride});
 
   Future<void> _enqueueWrite(String torrentId, Future<void> Function() task) {
     final prev = _writeChains[torrentId] ?? Future<void>.value();
@@ -397,11 +400,132 @@ class RoomTorrentManager extends ChangeNotifier {
     }
   }
 
+  Future<bool> recheckExistingOnDisk(
+    RoomTorrent torrent, {
+    String? targetPathOverride,
+  }) async {
+    if (!hasBoundSession || torrent.fileSize <= 0 || torrent.totalPieces <= 0) {
+      return false;
+    }
+
+    final candidates = <String>[
+      if (targetPathOverride != null && targetPathOverride.trim().isNotEmpty)
+        targetPathOverride.trim(),
+      ...?(candidateRootsOverride),
+    ];
+    if (candidateRootsOverride == null &&
+        (targetPathOverride == null || targetPathOverride.trim().isEmpty)) {
+      candidates.addAll(await getCandidateDownloadRootsImpl());
+    }
+
+    if (torrent.isFolder) {
+      for (final rootCandidate in candidates) {
+        final sep = rootCandidate.contains('\\') ? '\\' : '/';
+        final candidateDirs = <String>[
+          if (targetPathOverride != null && rootCandidate == targetPathOverride.trim())
+            rootCandidate
+          else ...[
+            '$rootCandidate$sep${torrent.fileName}',
+            if (rootCandidate.endsWith(torrent.fileName)) rootCandidate,
+          ],
+        ];
+        for (final dirRoot in candidateDirs) {
+          if (dirRoot.startsWith('web-memory://')) continue;
+          final dSep = dirRoot.contains('\\') ? '\\' : '/';
+          bool allMatched = true;
+          final resolvedPaths = <String>[];
+          for (final entry in torrent.files) {
+            final safeRel = sanitizeRelativePath(entry.relativePath);
+            if (safeRel.isEmpty) {
+              allMatched = false;
+              break;
+            }
+            final fPath = '$dirRoot$dSep${safeRel.replaceAll('/', dSep)}';
+            if (!await fileExistsImpl(fPath)) {
+              allMatched = false;
+              break;
+            }
+            if (entry.size > 0) {
+              final actualSize = await getFileSizeImpl(fPath);
+              if (actualSize != entry.size) {
+                allMatched = false;
+                break;
+              }
+              if (entry.sha256Hex.isNotEmpty) {
+                final actualHash = await computeFileSha256Impl(fPath);
+                if (actualHash != entry.sha256Hex) {
+                  allMatched = false;
+                  break;
+                }
+              }
+            }
+            resolvedPaths.add(fPath);
+          }
+          if (allMatched && resolvedPaths.length == torrent.files.length) {
+            torrent.localPath = dirRoot;
+            for (int i = 0; i < torrent.files.length; i++) {
+              torrent.files[i].diskPath = resolvedPaths[i];
+            }
+            return _markVerifiedCompleteAndSeed(torrent);
+          }
+        }
+      }
+      return false;
+    }
+
+    for (final candidate in candidates) {
+      if (candidate.startsWith('web-memory://')) continue;
+      final sep = candidate.contains('\\') ? '\\' : '/';
+      final candidatePaths = <String>[
+        if (targetPathOverride != null && candidate == targetPathOverride.trim())
+          candidate
+        else
+          '$candidate$sep${torrent.fileName}',
+      ];
+      for (final filePath in candidatePaths) {
+        if (!await fileExistsImpl(filePath)) continue;
+        final actualSize = await getFileSizeImpl(filePath);
+        if (actualSize != torrent.fileSize) continue;
+        if (torrent.fileSha256.isNotEmpty) {
+          final actualHash = await computeFileSha256Impl(filePath);
+          if (actualHash != torrent.fileSha256) continue;
+        }
+        torrent.localPath = filePath;
+        return _markVerifiedCompleteAndSeed(torrent);
+      }
+    }
+    return false;
+  }
+
+  Future<bool> _markVerifiedCompleteAndSeed(RoomTorrent torrent) async {
+    for (int i = 0; i < torrent.totalPieces; i++) {
+      torrent.completedPieces.add(i);
+    }
+    torrent.errorMessage = null;
+    torrent.state = RoomTorrentState.completed;
+    torrent.seederClientIds.add(_localClientId);
+    notifyListeners();
+    if (hasBoundSession && _sendControlPacket != null) {
+      await _sendControlPacket!({
+        'type': '_torrent_have',
+        'torrent_id': torrent.torrentId,
+        'is_seeding': true,
+        'client_id': _localClientId,
+      });
+    }
+    return true;
+  }
+
   Future<void> startDownload(String torrentId, {String? targetPathOverride}) async {
     final torrent = _byId[torrentId];
     if (torrent == null || !hasBoundSession) return;
     if (torrent.state == RoomTorrentState.seeding ||
         torrent.state == RoomTorrentState.completed) {
+      return;
+    }
+
+    // Standard BitTorrent recheck: verify whether complete file/folder already exists before allocating or pulling.
+    if (await recheckExistingOnDisk(torrent, targetPathOverride: targetPathOverride)) {
       return;
     }
 
@@ -636,6 +760,7 @@ class RoomTorrentManager extends ChangeNotifier {
       _byId[torrentId] = added;
       _torrents.insert(0, added);
       notifyListeners();
+      await recheckExistingOnDisk(added);
       onTorrentAddedFromPeer?.call(added);
       return true;
     }

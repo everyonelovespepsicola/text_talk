@@ -299,6 +299,52 @@ Future<String> createDownloadFolderRootImpl(
   }
 }
 
+/// Returns true if a regular file exists at `path` on disk.
+Future<bool> fileExistsImpl(String path) async {
+  try {
+    return await File(path).exists();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Returns ordered candidate directories where downloaded files/folders may already reside.
+Future<List<String>> getCandidateDownloadRootsImpl() async {
+  final roots = <String>[];
+  void addPath(String? p) {
+    if (p != null && p.trim().isNotEmpty && !roots.contains(p)) {
+      roots.add(p);
+    }
+  }
+
+  if (Platform.isAndroid) {
+    addPath('/storage/emulated/0/Download/TextTalk');
+    try {
+      final ext = await getExternalStorageDirectory().timeout(const Duration(milliseconds: 600));
+      addPath(ext?.path);
+    } catch (_) {}
+  } else {
+    try {
+      final docs = await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 600));
+      addPath(docs.path);
+    } catch (_) {}
+    try {
+      final dl = await getDownloadsDirectory().timeout(const Duration(milliseconds: 600));
+      addPath(dl?.path);
+      if (dl != null) {
+        addPath('${dl.path}${Platform.pathSeparator}TextTalk');
+      }
+    } catch (_) {}
+    return roots;
+  }
+
+  try {
+    final docs = await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 600));
+    addPath(docs.path);
+  } catch (_) {}
+  return roots;
+}
+
 /// Creates an empty 0-byte file on disk (used for empty files inside multi-file folder torrents).
 Future<bool> createEmptyFileImpl(String path) async {
   try {

@@ -176,9 +176,13 @@ class ChatScreenState extends State<ChatScreen> {
       sendControlPacket: (pkt) => _sendDirectOrCloud(pkt, alwaysIncludeCloud: false),
       onPeerTorrentAdded: (torrent) {
         if (!mounted) return;
-        final label = torrent.isFolder
-            ? '📁 Shared Folder Torrent: ${torrent.fileName}/ (${torrent.fileCount} files • ${RoomTorrent.formatBytes(torrent.fileSize)})'
-            : '🧲 Shared File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})';
+        final isAlreadyVerified = torrent.state == RoomTorrentState.completed ||
+            torrent.state == RoomTorrentState.seeding;
+        final label = isAlreadyVerified
+            ? '✅ Verified on disk (Seeding 100%): ${torrent.isFolder ? "${torrent.fileName}/ (${torrent.fileCount} files)" : torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})'
+            : (torrent.isFolder
+                ? '📁 Shared Folder Torrent: ${torrent.fileName}/ (${torrent.fileCount} files • ${RoomTorrent.formatBytes(torrent.fileSize)})'
+                : '🧲 Shared File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})');
         _addMessage(ChatMessage(
           sender: torrent.ownerHandle,
           senderClientId: torrent.ownerClientId,

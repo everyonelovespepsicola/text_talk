@@ -1031,7 +1031,7 @@ void main() {
   });
 
   testWidgets('TorrentsScreen displays loaded room torrents and Download controls', (WidgetTester tester) async {
-    final manager = RoomTorrentManager();
+    final manager = RoomTorrentManager(candidateRootsOverride: const []);
     manager.bindSession(
       roomPin: 'familyline:121231',
       localClientId: 'client_me',
@@ -1219,6 +1219,94 @@ void main() {
 
     await manager.clearSession();
     manager.dispose();
+  });
+
+  test('RoomTorrentManager rechecks existing file & folder on rejoin without redownloading', () async {
+    final tempDir = Directory.systemTemp.createTempSync('tt_recheck_test_');
+    final seedDir = Directory('${tempDir.path}/pc_seed')..createSync();
+    final phoneDir = Directory('${tempDir.path}/phone_dl')..createSync();
+
+    try {
+      final mp3Bytes = Uint8List.fromList(List<int>.generate(200 * 1024, (i) => (i * 19 + 1) & 0xFF));
+      final pcMp3 = File('${seedDir.path}/track.mp3');
+      final phoneMp3 = File('${phoneDir.path}${Platform.pathSeparator}track.mp3');
+      await pcMp3.writeAsBytes(mp3Bytes, flush: true);
+      await phoneMp3.writeAsBytes(mp3Bytes, flush: true);
+
+      // Simulate mismatched local file that should NOT falsely verify as complete.
+      final badFile = File('${seedDir.path}/corrupt.bin');
+      final badPhoneFile = File('${phoneDir.path}/corrupt.bin');
+      await badFile.writeAsBytes(Uint8List.fromList([1, 2, 3, 4, 5]), flush: true);
+      await badPhoneFile.writeAsBytes(Uint8List.fromList([9, 9, 9, 9, 9]), flush: true);
+
+      final packetsToPc = <Map<String, dynamic>>[];
+      final managerPc = RoomTorrentManager();
+      final managerPhone = RoomTorrentManager(candidateRootsOverride: [phoneDir.path]);
+
+      managerPc.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'pc_seeder',
+        myHandle: 'Userpc',
+        sendDirectPacket: (pkt) async => managerPhone.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+        sendControlPacket: (pkt) async => managerPhone.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      );
+      managerPhone.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'phone_rejoin',
+        myHandle: 'Phone',
+        sendDirectPacket: (pkt) async {
+          packetsToPc.add(pkt);
+          return managerPc.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+        },
+        sendControlPacket: (pkt) async {
+          packetsToPc.add(pkt);
+          return managerPc.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+        },
+      );
+
+      final seededMp3 = await managerPc.createLocalSeed(fileName: 'track.mp3', filePath: pcMp3.path);
+      expect(seededMp3, isNotNull);
+
+      // Phone received _torrent_announce on rejoin -> auto-recheck verified SHA-256 on disk -> 100% + seeding!
+      final phoneMp3Torrent = managerPhone.getById(seededMp3!.torrentId);
+      expect(phoneMp3Torrent, isNotNull);
+      expect(phoneMp3Torrent!.state, RoomTorrentState.completed);
+      expect(phoneMp3Torrent.progress, 1.0);
+      expect(phoneMp3Torrent.localPath, phoneMp3.path);
+      expect(seededMp3.seederClientIds, contains('phone_rejoin'));
+      expect(packetsToPc.any((p) => p['type'] == '_torrent_have'), isTrue);
+      expect(packetsToPc.any((p) => p['type'] == '_torrent_req'), isFalse);
+
+      // Mismatched hash file remains available (0%) rather than falsely marking complete.
+      final seededBad = await managerPc.createLocalSeed(fileName: 'corrupt.bin', filePath: badFile.path);
+      final phoneBad = managerPhone.getById(seededBad!.torrentId);
+      expect(phoneBad!.state, RoomTorrentState.available);
+
+      // Folder recheck: place exact copy of nested folder inside phoneDir and verify rejoin skips redownload.
+      final pcFolder = Directory('${seedDir.path}/album')..createSync();
+      final phoneFolder = Directory('${phoneDir.path}/album')..createSync();
+      final track1 = Uint8List.fromList(List<int>.generate(75 * 1024, (i) => i & 0xFF));
+      await File('${pcFolder.path}/sub/a.flac').create(recursive: true);
+      await File('${pcFolder.path}/sub/a.flac').writeAsBytes(track1, flush: true);
+      await File('${phoneFolder.path}/sub/a.flac').create(recursive: true);
+      await File('${phoneFolder.path}/sub/a.flac').writeAsBytes(track1, flush: true);
+
+      final seededFolder = await managerPc.createLocalFolderSeed(dirPath: pcFolder.path);
+      final phoneFolderTorrent = managerPhone.getById(seededFolder!.torrentId);
+      expect(phoneFolderTorrent, isNotNull);
+      expect(phoneFolderTorrent!.state, RoomTorrentState.completed);
+      expect(phoneFolderTorrent.progress, 1.0);
+      expect(seededFolder.seederClientIds, contains('phone_rejoin'));
+
+      await managerPc.clearSession();
+      await managerPhone.clearSession();
+      managerPc.dispose();
+      managerPhone.dispose();
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
   });
 }
 

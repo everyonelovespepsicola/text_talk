@@ -60,6 +60,12 @@ Future<String> createDownloadFolderRootImpl(
 /// Web stub for writing an empty 0-byte file.
 Future<bool> createEmptyFileImpl(String path) async => true;
 
+/// Web stub for checking file existence.
+Future<bool> fileExistsImpl(String path) async => false;
+
+/// Web stub for candidate download roots.
+Future<List<String>> getCandidateDownloadRootsImpl() async => const [];
+
 /// Web stub for writing test reports.
 Future<void> writeReportFileImpl(String path, String contents) async {}
 
