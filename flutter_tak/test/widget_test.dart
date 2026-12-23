@@ -1652,6 +1652,14 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(connectedRoomKey, isNull);
+
+    // Pasting a room magnet even with leftover text in the box or inside Secret PIN still unpacks & connects.
+    final roomMagnetWithPrefix = 'oldprefix$magnet';
+    await tester.enterText(freshFields.at(1), roomMagnetWithPrefix);
+    await tester.pump();
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(connectedRoomKey, 'familyline:121231');
   });
 }
 

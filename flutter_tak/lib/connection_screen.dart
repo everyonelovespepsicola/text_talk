@@ -96,8 +96,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   }
 
   bool _tryApplyMagnetInput(String raw, {bool showFeedback = true}) {
-    final trimmed = raw.trim();
-    if (!trimmed.toLowerCase().startsWith('magnet:?')) return false;
+    final magnetMatch = RegExp(r'magnet:\?[^\s]+', caseSensitive: false).firstMatch(raw);
+    if (magnetMatch == null) return false;
+    final trimmed = magnetMatch.group(0)!;
     final parsed = ChatLogic.parseMagnetUri(trimmed);
     if (parsed == null) {
       _pendingMagnetTrackers = const [];
@@ -158,7 +159,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   Future<void> _handleCreateRoom() async {
     final rawRoomInput = _roomNameController.text.trim();
-    if (rawRoomInput.toLowerCase().startsWith('magnet:?')) {
+    if (rawRoomInput.toLowerCase().contains('magnet:?') ||
+        _pinController.text.toLowerCase().contains('magnet:?')) {
       await _handleConnectRoom();
       return;
     }
@@ -188,11 +190,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       roomKey = presetRoomKey.trim();
     } else {
       final rawRoomInput = _roomNameController.text.trim();
-      if (rawRoomInput.toLowerCase().startsWith('magnet:?')) {
-        final parsedMagnet = ChatLogic.parseMagnetUri(rawRoomInput);
+      final rawPinInput = _pinController.text.trim();
+      final combinedRaw = rawRoomInput.toLowerCase().contains('magnet:?')
+          ? rawRoomInput
+          : (rawPinInput.toLowerCase().contains('magnet:?') ? rawPinInput : '');
+      if (combinedRaw.isNotEmpty) {
+        final parsedMagnet = ChatLogic.parseMagnetUri(combinedRaw);
         if (parsedMagnet == null) {
           if (mounted) {
-            final label = _describeRejectedMagnet(rawRoomInput);
+            final label = _describeRejectedMagnet(combinedRaw);
             ScaffoldMessenger.of(context)
               ..clearSnackBars()
               ..showSnackBar(
@@ -365,7 +371,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       controller: _roomNameController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       onChanged: (val) {
-                        if (val.trim().toLowerCase().startsWith('magnet:?')) {
+                        if (val.toLowerCase().contains('magnet:?')) {
                           _tryApplyMagnetInput(val, showFeedback: true);
                         } else {
                           _pendingMagnetTrackers = const [];
@@ -392,6 +398,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     TextField(
                       controller: _pinController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
+                      onChanged: (val) {
+                        if (val.toLowerCase().contains('magnet:?')) {
+                          _tryApplyMagnetInput(val, showFeedback: true);
+                        }
+                      },
                       decoration: InputDecoration(
                         hintText: 'Secret PIN (e.g. 482910 or phrase)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),

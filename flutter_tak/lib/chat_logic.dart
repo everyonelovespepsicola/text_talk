@@ -675,8 +675,9 @@ class ChatLogic {
   /// Parses a TextTalk Magnet URI (`magnet:?xt=...&x.tt=...&tr=...`). Returns null if not a magnet URI.
   static ({String roomKey, String roomName, String pin, List<String> trackers})?
       parseMagnetUri(String raw) {
-    final trimmed = raw.trim();
-    if (!trimmed.toLowerCase().startsWith('magnet:?')) return null;
+    final magnetMatch = RegExp(r'magnet:\?[^\s]+', caseSensitive: false).firstMatch(raw);
+    if (magnetMatch == null) return null;
+    final trimmed = magnetMatch.group(0)!;
     try {
       final query = trimmed.substring('magnet:?'.length);
       final params = Uri.splitQueryString(query);
