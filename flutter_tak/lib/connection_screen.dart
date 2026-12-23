@@ -513,7 +513,10 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                     ),
                                     if (isPrimaryLastRoom && isWide) ...[
                                       const SizedBox(width: 8),
-                                      Flexible(child: buildTransportBadge()),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 260),
+                                        child: buildTransportBadge(),
+                                      ),
                                       const SizedBox(width: 4),
                                     ],
                                     buildActionButtons(),
