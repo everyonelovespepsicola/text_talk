@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'chat_logic.dart';
 
 class ConnectionScreen extends StatefulWidget {
@@ -127,13 +128,23 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
             children: [
               // Header Title
               const SizedBox(height: 8),
-              const Text(
-                'TextTalk E2EE',
-                style: TextStyle(
-                  color: Color(0xFF4DEAEA),
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                ),
+              Row(
+                children: [
+                  SvgPicture.asset(
+                    'assets/logo.SVG',
+                    width: 38,
+                    height: 38,
+                  ),
+                  const SizedBox(width: 10),
+                  const Text(
+                    'TextTalk E2EE',
+                    style: TextStyle(
+                      color: Color(0xFF4DEAEA),
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 14),
 

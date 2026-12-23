@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'theme_engine.dart';
 import 'chat_logic.dart';
 import 'connection_screen.dart';
@@ -142,7 +143,11 @@ class _MainTabShellState extends State<MainTabShell> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.chat_bubble_outline, size: 64, color: widget.activePalette.secondaryAccent),
+                  SvgPicture.asset(
+                    'assets/logo.SVG',
+                    width: 88,
+                    height: 88,
+                  ),
                   const SizedBox(height: 12),
                   const Text(
                     'No Active Chat Session',

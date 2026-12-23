@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,9 +16,12 @@ import 'package:text_talk_flutter/test_harness.dart';
 void main() {
   testWidgets('TextTalk app smoke test', (WidgetTester tester) async {
     await tester.pumpWidget(const TextTalkApp());
+    await tester.pump();
+    expect(find.byType(SvgPicture), findsWidgets);
     expect(find.text('[CONNECT]'), findsOneWidget);
     expect(find.text('[CHAT]'), findsOneWidget);
     expect(find.text('[SETTINGS]'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('ChatScreen long system message wraps without RenderFlex overflow', (WidgetTester tester) async {
