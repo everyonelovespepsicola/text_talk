@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -569,4 +570,152 @@ void main() {
     expect(find.textContaining('E2EE CLOUD RELAY'), findsWidgets);
     followerEngine.dispose();
   });
+
+  testWidgets('3-way LAN + WebRTC peer counts include bridged peers on both follower and WebRTC client', (WidgetTester tester) async {
+    final leaderEngine = P2pSocketEngine();
+    final followerEngine = P2pSocketEngine();
+    final leaderRtc = _FakeRtcP2pEngine(localClientId: 'c_100', myHandle: 'PC');
+    final peer4gRtc = _FakeRtcP2pEngine(localClientId: 'c_999', myHandle: 'Phone4G');
+
+    // Wire leaderRtc <-> peer4gRtc in-memory so _broadcastGatewayState reaches Phone4G over WebRTC.
+    leaderRtc.peerMirror = peer4gRtc;
+    peer4gRtc.peerMirror = leaderRtc;
+
+    await tester.runAsync(() async {
+      await leaderEngine.initSession('324842', 'PC', clientId: 'c_100', tcpPortOverride: 0, enableBroadcast: false, enableStunProbe: false);
+      await followerEngine.initSession('324842', 'Phone1', clientId: 'c_200', tcpPortOverride: 0, enableBroadcast: false, enableStunProbe: false);
+      await followerEngine.connectToPeerIp('127.0.0.1', leaderEngine.boundTcpPort, true);
+      for (int i = 0; i < 20; i++) {
+        if (leaderEngine.connectedLanClientIds.contains('c_200') &&
+            followerEngine.connectedLanClientIds.contains('c_100')) {
+          break;
+        }
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+    });
+
+    final leaderKey = GlobalKey<ChatScreenState>();
+    final followerKey = GlobalKey<ChatScreenState>();
+    final phone4gKey = GlobalKey<ChatScreenState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            Expanded(
+              child: ChatScreen(
+                key: leaderKey,
+                handle: 'PC',
+                roomPin: '324842',
+                onExit: () {},
+                enableNetwork: false,
+                socketEngineOverride: leaderEngine,
+                rtcEngineOverride: leaderRtc,
+                localClientIdOverride: 'c_100',
+              ),
+            ),
+            Expanded(
+              child: ChatScreen(
+                key: followerKey,
+                handle: 'Phone1',
+                roomPin: '324842',
+                onExit: () {},
+                enableNetwork: false,
+                socketEngineOverride: followerEngine,
+                localClientIdOverride: 'c_200',
+              ),
+            ),
+            Expanded(
+              child: ChatScreen(
+                key: phone4gKey,
+                handle: 'Phone4G',
+                roomPin: '324842',
+                onExit: () {},
+                enableNetwork: false,
+                rtcEngineOverride: peer4gRtc,
+                localClientIdOverride: 'c_999',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final leaderState = leaderKey.currentState!;
+    final followerState = followerKey.currentState!;
+    final phone4gState = phone4gKey.currentState!;
+
+    // Simulate WebRTC DataChannel opening between Gateway PC (c_100) and Phone4G (c_999).
+    await tester.runAsync(() async {
+      leaderRtc.setFakeOpenPeers({'c_999'});
+      peer4gRtc.setFakeOpenPeers({'c_100'});
+      await Future.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+
+    expect(leaderState.debugConnectionStatusText, '⚡ LAN GATEWAY (1 LAN + 1 WEBRTC)');
+    expect(followerState.debugConnectionStatusText, '⚡ VIA LAN GATEWAY (2 PEERS)');
+    expect(phone4gState.debugConnectionStatusText, '⚡ DIRECT WEBRTC P2P (2 PEERS)');
+
+    // Closing the WebRTC peer drops bridged counts back cleanly.
+    await tester.runAsync(() async {
+      peer4gRtc.setFakeOpenPeers({});
+      leaderRtc.setFakeOpenPeers({});
+      await Future.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+
+    expect(followerState.debugConnectionStatusText, '⚡ VIA LAN GATEWAY (1 PEER)');
+    expect(phone4gState.debugConnectionStatusText, '🌐 E2EE CLOUD RELAY');
+
+    leaderEngine.dispose();
+    followerEngine.dispose();
+    leaderRtc.dispose();
+    peer4gRtc.dispose();
+  });
+}
+
+class _FakeRtcP2pEngine extends RtcP2pEngine {
+  _FakeRtcP2pEngine? peerMirror;
+  Set<String> _fakeOpenPeers = {};
+  final StreamController<String> _fakeStatusCtrl = StreamController<String>.broadcast();
+  final StreamController<Map<String, dynamic>> _fakeMsgCtrl = StreamController<Map<String, dynamic>>.broadcast();
+
+  _FakeRtcP2pEngine({required super.localClientId, required super.myHandle})
+      : super(sendSignal: (_) async => true);
+
+  @override
+  Stream<String> get onStatusChanged => _fakeStatusCtrl.stream;
+
+  @override
+  Stream<Map<String, dynamic>> get onMessage => _fakeMsgCtrl.stream;
+
+  @override
+  int get openChannelCount => _fakeOpenPeers.length;
+
+  @override
+  bool get isConnected => _fakeOpenPeers.isNotEmpty;
+
+  @override
+  Set<String> get openPeerIds => Set<String>.from(_fakeOpenPeers);
+
+  void setFakeOpenPeers(Set<String> peers) {
+    _fakeOpenPeers = Set<String>.from(peers);
+    _fakeStatusCtrl.add(connectionStatusText);
+  }
+
+  @override
+  Future<bool> sendPacket(Map<String, dynamic> packetDict) async {
+    if (!isConnected) return false;
+    peerMirror?._fakeMsgCtrl.add(Map<String, dynamic>.from(packetDict));
+    return true;
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _fakeStatusCtrl.close();
+    await _fakeMsgCtrl.close();
+    await super.dispose();
+  }
 }
