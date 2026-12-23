@@ -16,6 +16,70 @@ enum RoomTorrentState {
   error,
 }
 
+class RoomTorrentFileEntry {
+  final String relativePath;
+  final int size;
+  final int offset;
+  final String sha256Hex;
+  String? diskPath;
+
+  RoomTorrentFileEntry({
+    required this.relativePath,
+    required this.size,
+    required this.offset,
+    required this.sha256Hex,
+    this.diskPath,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'path': relativePath,
+        'size': size,
+        'offset': offset,
+        'sha256': sha256Hex,
+      };
+
+  factory RoomTorrentFileEntry.fromJson(Map<String, dynamic> json) {
+    return RoomTorrentFileEntry(
+      relativePath: RoomTorrentManager.sanitizeRelativePath((json['path'] ?? '').toString()),
+      size: json['size'] is int ? json['size'] as int : int.tryParse('${json['size'] ?? 0}') ?? 0,
+      offset: json['offset'] is int ? json['offset'] as int : int.tryParse('${json['offset'] ?? 0}') ?? 0,
+      sha256Hex: (json['sha256'] ?? '').toString(),
+    );
+  }
+}
+
+class _MultiFileWriterPool {
+  final String rootDir;
+  final Map<String, Object?> handles = {};
+
+  _MultiFileWriterPool(this.rootDir);
+
+  Future<Object?> getHandle(String diskPath) async {
+    final existing = handles[diskPath];
+    if (existing != null) return existing;
+    final opened = await openRandomAccessWriterImpl(diskPath);
+    if (opened != null) {
+      handles[diskPath] = opened;
+    }
+    return opened;
+  }
+
+  Future<void> releaseHandle(String diskPath) async {
+    final h = handles.remove(diskPath);
+    if (h != null) {
+      await closeRandomAccessWriterImpl(h);
+    }
+  }
+
+  Future<void> closeAll() async {
+    final list = List<Object?>.from(handles.values);
+    handles.clear();
+    for (final h in list) {
+      await closeRandomAccessWriterImpl(h);
+    }
+  }
+}
+
 class RoomTorrent {
   final String torrentId;
   final String fileName;
@@ -25,6 +89,7 @@ class RoomTorrent {
   final String fileSha256;
   final String ownerHandle;
   final String ownerClientId;
+  final List<RoomTorrentFileEntry> files;
   final DateTime createdAt;
 
   String? localPath;
@@ -44,11 +109,16 @@ class RoomTorrent {
     required this.fileSha256,
     required this.ownerHandle,
     required this.ownerClientId,
+    List<RoomTorrentFileEntry>? files,
     this.localPath,
     this.inMemorySeedBytes,
     this.state = RoomTorrentState.available,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? DateTime.now();
+  })  : files = List<RoomTorrentFileEntry>.unmodifiable(files ?? const []),
+        createdAt = createdAt ?? DateTime.now();
+
+  bool get isFolder => files.isNotEmpty;
+  int get fileCount => isFolder ? files.length : 1;
 
   double get progress {
     if (state == RoomTorrentState.seeding || state == RoomTorrentState.completed) {
@@ -146,6 +216,91 @@ class RoomTorrentManager extends ChangeNotifier {
     onTorrentAddedFromPeer = onPeerTorrentAdded;
   }
 
+  /// Sanitizes a multi-file relative path so peers can never escape the target download folder.
+  static String sanitizeRelativePath(String rawPath) {
+    final normalized = rawPath.replaceAll('\\', '/');
+    final cleanParts = <String>[];
+    for (final rawSeg in normalized.split('/')) {
+      final trimmed = rawSeg.trim();
+      if (trimmed.isEmpty || trimmed == '.' || trimmed == '..') continue;
+      final safe = ChatLogic.sanitizeFileName(trimmed);
+      if (safe.isNotEmpty && safe != '.' && safe != '..') {
+        cleanParts.add(safe);
+      }
+    }
+    return cleanParts.join('/');
+  }
+
+  /// Creates and registers a BEP-3 style multi-file folder torrent without loading files into RAM.
+  Future<RoomTorrent?> createLocalFolderSeed({
+    required String dirPath,
+  }) async {
+    if (!hasBoundSession || dirPath.trim().isEmpty) return null;
+    final scan = await scanDirectoryTreeImpl(dirPath);
+    if (scan == null || scan.files.isEmpty) return null;
+
+    final safeFolderName = ChatLogic.sanitizeFileName(scan.folderName);
+    final entries = <RoomTorrentFileEntry>[];
+    int offsetCursor = 0;
+    final manifestBuffer = StringBuffer();
+
+    for (final f in scan.files) {
+      final rel = sanitizeRelativePath(f.relativePath);
+      if (rel.isEmpty) continue;
+      entries.add(RoomTorrentFileEntry(
+        relativePath: rel,
+        size: f.size,
+        offset: offsetCursor,
+        sha256Hex: f.sha256Hex,
+        diskPath: f.fullPath,
+      ));
+      manifestBuffer.write('$rel:${f.size}:${f.sha256Hex};');
+      offsetCursor += f.size;
+    }
+
+    if (entries.isEmpty || offsetCursor <= 0) return null;
+
+    final manifestHash = sha256.convert(utf8.encode(manifestBuffer.toString())).toString();
+    final torrentId = sha1
+        .convert(utf8.encode('tt_folder_v1:$_roomPin:$manifestHash:$safeFolderName:$offsetCursor'))
+        .toString();
+
+    final existing = _byId[torrentId];
+    if (existing != null) {
+      existing.localPath = dirPath;
+      existing.state = RoomTorrentState.seeding;
+      existing.seederClientIds.add(_localClientId);
+      notifyListeners();
+      unawaited(announceTorrent(existing));
+      return existing;
+    }
+
+    final totalPieces = (offsetCursor / defaultPieceSize).ceil();
+    final torrent = RoomTorrent(
+      torrentId: torrentId,
+      fileName: safeFolderName,
+      fileSize: offsetCursor,
+      pieceSize: defaultPieceSize,
+      totalPieces: totalPieces,
+      fileSha256: manifestHash,
+      ownerHandle: _myHandle,
+      ownerClientId: _localClientId,
+      files: entries,
+      localPath: dirPath,
+      state: RoomTorrentState.seeding,
+    );
+    torrent.seederClientIds.add(_localClientId);
+    for (int i = 0; i < totalPieces; i++) {
+      torrent.completedPieces.add(i);
+    }
+
+    _byId[torrentId] = torrent;
+    _torrents.insert(0, torrent);
+    notifyListeners();
+    await announceTorrent(torrent);
+    return torrent;
+  }
+
   /// Creates and registers a local file torrent without loading huge files into RAM,
   /// then announces its magnet metadata to the room swarm.
   Future<RoomTorrent?> createLocalSeed({
@@ -227,6 +382,7 @@ class RoomTorrentManager extends ChangeNotifier {
       'file_sha256': torrent.fileSha256,
       'owner_handle': torrent.ownerHandle,
       'owner_client_id': torrent.ownerClientId,
+      if (torrent.isFolder) 'files': torrent.files.map((e) => e.toJson()).toList(),
       'is_seeding': torrent.state == RoomTorrentState.seeding ||
           torrent.state == RoomTorrentState.completed,
       'client_id': _localClientId,
@@ -249,7 +405,36 @@ class RoomTorrentManager extends ChangeNotifier {
       return;
     }
 
-    if (torrent.localPath == null || torrent.localPath!.isEmpty) {
+    if (torrent.isFolder) {
+      if (torrent.localPath == null || torrent.localPath!.isEmpty) {
+        final rootDir = await createDownloadFolderRootImpl(
+          torrent.fileName,
+          rootOverride: targetPathOverride,
+        );
+        if (rootDir.isEmpty) {
+          torrent.state = RoomTorrentState.error;
+          torrent.errorMessage = 'Could not create target folder';
+          notifyListeners();
+          return;
+        }
+        torrent.localPath = rootDir;
+        if (!rootDir.startsWith('web-memory://')) {
+          final sep = rootDir.contains('\\') ? '\\' : '/';
+          for (final entry in torrent.files) {
+            final safeRel = sanitizeRelativePath(entry.relativePath);
+            entry.diskPath = '$rootDir$sep${safeRel.replaceAll('/', sep)}';
+            if (entry.size == 0) {
+              await createEmptyFileImpl(entry.diskPath!);
+            }
+          }
+          _writerHandles[torrentId] = _MultiFileWriterPool(rootDir);
+        }
+      } else if (!_writerHandles.containsKey(torrentId) &&
+          !torrent.localPath!.startsWith('web-memory://')) {
+        torrent.completedPieces.clear();
+        _writerHandles[torrentId] = _MultiFileWriterPool(torrent.localPath!);
+      }
+    } else if (torrent.localPath == null || torrent.localPath!.isEmpty) {
       final targetPath = (targetPathOverride != null && targetPathOverride.isNotEmpty)
           ? targetPathOverride
           : await createDownloadTargetFileImpl(torrent.fileName);
@@ -294,7 +479,9 @@ class RoomTorrentManager extends ChangeNotifier {
     _stallTimers.remove(torrentId)?.cancel();
     _inFlightPieces.remove(torrentId);
     final handle = _writerHandles.remove(torrentId);
-    if (handle != null) {
+    if (handle is _MultiFileWriterPool) {
+      await handle.closeAll();
+    } else if (handle != null) {
       await closeRandomAccessWriterImpl(handle);
     }
     final removed = _byId.remove(torrentId);
@@ -414,6 +601,18 @@ class RoomTorrentManager extends ChangeNotifier {
       final fileSha256 = (packet['file_sha256'] ?? '').toString();
       final ownerHandle = (packet['owner_handle'] ?? 'Peer').toString();
       final ownerClientId = (packet['owner_client_id'] ?? senderId).toString();
+      final rawFiles = packet['files'];
+      final parsedFiles = <RoomTorrentFileEntry>[];
+      if (rawFiles is List) {
+        for (final item in rawFiles) {
+          if (item is Map) {
+            final entry = RoomTorrentFileEntry.fromJson(Map<String, dynamic>.from(item));
+            if (entry.relativePath.isNotEmpty) {
+              parsedFiles.add(entry);
+            }
+          }
+        }
+      }
       if (fileSize <= 0 || totalPieces <= 0) return true;
 
       final added = RoomTorrent(
@@ -425,6 +624,7 @@ class RoomTorrentManager extends ChangeNotifier {
         fileSha256: fileSha256,
         ownerHandle: ownerHandle,
         ownerClientId: ownerClientId,
+        files: parsedFiles,
         state: RoomTorrentState.available,
       );
       if (isSeeding && senderId.isNotEmpty) {
@@ -504,7 +704,9 @@ class RoomTorrentManager extends ChangeNotifier {
         if (torrent.state != RoomTorrentState.downloading) return;
         final offset = pieceIdx * torrent.pieceSize;
         final writer = _writerHandles[torrentId];
-        if (writer != null) {
+        if (torrent.isFolder && writer is _MultiFileWriterPool) {
+          wroteOk = await _writeMultiFilePiece(torrent, writer, pieceIdx, offset, sliceBytes);
+        } else if (writer != null) {
           wroteOk = await writeRandomAccessSliceImpl(writer, offset, sliceBytes);
         } else {
           torrent.inMemoryReceiveChunks[pieceIdx] = sliceBytes;
@@ -546,8 +748,75 @@ class RoomTorrentManager extends ChangeNotifier {
     return true;
   }
 
+  Future<bool> _writeMultiFilePiece(
+    RoomTorrent torrent,
+    _MultiFileWriterPool pool,
+    int pieceIdx,
+    int pieceOffset,
+    Uint8List sliceBytes,
+  ) async {
+    final pieceEnd = pieceOffset + sliceBytes.length;
+    for (final entry in torrent.files) {
+      if (entry.size <= 0 || entry.diskPath == null) continue;
+      final fileStart = entry.offset;
+      final fileEnd = entry.offset + entry.size;
+      if (fileEnd <= pieceOffset || fileStart >= pieceEnd) continue;
+
+      final overlapStart = max(pieceOffset, fileStart);
+      final overlapEnd = min(pieceEnd, fileEnd);
+      final len = overlapEnd - overlapStart;
+      if (len <= 0) continue;
+
+      final handle = await pool.getHandle(entry.diskPath!);
+      if (handle == null) return false;
+
+      final localOffset = overlapStart - fileStart;
+      final srcOffset = overlapStart - pieceOffset;
+      final sub = Uint8List.sublistView(sliceBytes, srcOffset, srcOffset + len);
+      final ok = await writeRandomAccessSliceImpl(handle, localOffset, sub);
+      if (!ok) return false;
+
+      // Once every piece covering this file has arrived, release its descriptor cleanly.
+      final firstPiece = fileStart ~/ torrent.pieceSize;
+      final lastPiece = (fileEnd - 1) ~/ torrent.pieceSize;
+      bool allPiecesForFileDone = true;
+      for (int p = firstPiece; p <= lastPiece; p++) {
+        if (p != pieceIdx && !torrent.completedPieces.contains(p)) {
+          allPiecesForFileDone = false;
+          break;
+        }
+      }
+      if (allPiecesForFileDone) {
+        await pool.releaseHandle(entry.diskPath!);
+      }
+    }
+    return true;
+  }
+
   Future<Uint8List?> _readPieceSlice(RoomTorrent torrent, int pieceIdx) async {
     final offset = pieceIdx * torrent.pieceSize;
+    if (torrent.isFolder) {
+      final pieceLen = min(torrent.pieceSize, torrent.fileSize - offset);
+      if (pieceLen <= 0) return null;
+      final pieceEnd = offset + pieceLen;
+      final builder = BytesBuilder(copy: false);
+      for (final entry in torrent.files) {
+        if (entry.size <= 0 || entry.diskPath == null) continue;
+        final fileStart = entry.offset;
+        final fileEnd = entry.offset + entry.size;
+        if (fileEnd <= offset || fileStart >= pieceEnd) continue;
+
+        final overlapStart = max(offset, fileStart);
+        final overlapEnd = min(pieceEnd, fileEnd);
+        final take = overlapEnd - overlapStart;
+        if (take <= 0) continue;
+        final slice = await readFileSliceImpl(entry.diskPath!, overlapStart - fileStart, take);
+        if (slice == null || slice.length != take) return null;
+        builder.add(slice);
+      }
+      return builder.takeBytes();
+    }
+
     if (torrent.localPath != null &&
         torrent.localPath!.isNotEmpty &&
         !torrent.localPath!.startsWith('web-memory://')) {
@@ -567,11 +836,26 @@ class RoomTorrentManager extends ChangeNotifier {
     _inFlightPieces.remove(torrent.torrentId);
 
     final handle = _writerHandles.remove(torrent.torrentId);
-    if (handle != null) {
+    if (handle is _MultiFileWriterPool) {
+      await handle.closeAll();
+    } else if (handle != null) {
       await closeRandomAccessWriterImpl(handle);
     }
 
-    if (torrent.localPath != null && !torrent.localPath!.startsWith('web-memory://')) {
+    if (torrent.isFolder) {
+      if (torrent.localPath != null && !torrent.localPath!.startsWith('web-memory://')) {
+        for (final entry in torrent.files) {
+          if (entry.size <= 0 || entry.diskPath == null || entry.sha256Hex.isEmpty) continue;
+          final actual = await computeFileSha256Impl(entry.diskPath!);
+          if (actual != entry.sha256Hex) {
+            torrent.state = RoomTorrentState.error;
+            torrent.errorMessage = 'SHA-256 mismatch: ${entry.relativePath}';
+            notifyListeners();
+            return;
+          }
+        }
+      }
+    } else if (torrent.localPath != null && !torrent.localPath!.startsWith('web-memory://')) {
       final actualHash = await computeFileSha256Impl(torrent.localPath!);
       if (torrent.fileSha256.isNotEmpty &&
           actualHash.isNotEmpty &&
@@ -624,7 +908,11 @@ class RoomTorrentManager extends ChangeNotifier {
     _seederCursor.clear();
     _lastNotifyAt.clear();
     for (final handle in _writerHandles.values) {
-      await closeRandomAccessWriterImpl(handle);
+      if (handle is _MultiFileWriterPool) {
+        await handle.closeAll();
+      } else {
+        await closeRandomAccessWriterImpl(handle);
+      }
     }
     _writerHandles.clear();
     for (final t in _torrents) {
@@ -645,7 +933,11 @@ class RoomTorrentManager extends ChangeNotifier {
     }
     _stallTimers.clear();
     for (final handle in _writerHandles.values) {
-      unawaited(closeRandomAccessWriterImpl(handle));
+      if (handle is _MultiFileWriterPool) {
+        unawaited(handle.closeAll());
+      } else {
+        unawaited(closeRandomAccessWriterImpl(handle));
+      }
     }
     _writerHandles.clear();
     super.dispose();

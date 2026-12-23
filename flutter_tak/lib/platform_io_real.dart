@@ -207,9 +207,107 @@ Future<String> createDownloadTargetFileImpl(String safeFileName) async {
 /// Opens a writable random-access handle for streaming torrent piece writes directly to disk.
 Future<Object?> openRandomAccessWriterImpl(String path) async {
   try {
-    return await File(path).open(mode: FileMode.write);
+    final file = File(path);
+    await file.parent.create(recursive: true);
+    return await file.open(mode: FileMode.write);
   } catch (_) {
     return null;
+  }
+}
+
+/// Scans a directory recursively in deterministic relative-path order and hashes each file via 64 KB streams.
+Future<({String folderName, List<({String relativePath, String fullPath, int size, String sha256Hex})> files})?>
+    scanDirectoryTreeImpl(String dirPath) async {
+  try {
+    final rootDir = Directory(dirPath);
+    if (!await rootDir.exists()) return null;
+    final cleanRoot = rootDir.absolute.path.replaceAll(RegExp(r'[\\/]+$'), '');
+    final folderName = cleanRoot.split(RegExp(r'[\\/]')).last;
+    final entries = <({String relativePath, String fullPath, int size, String sha256Hex})>[];
+
+    await for (final entity in rootDir.list(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      final fullPath = entity.absolute.path;
+      var rel = fullPath;
+      if (rel.startsWith(cleanRoot)) {
+        rel = rel.substring(cleanRoot.length);
+      }
+      rel = rel.replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
+      if (rel.isEmpty) continue;
+      final size = await entity.length();
+      final digest = size > 0 ? await computeFileSha256Impl(fullPath) : '';
+      entries.add((
+        relativePath: rel,
+        fullPath: fullPath,
+        size: size,
+        sha256Hex: digest,
+      ));
+    }
+    entries.sort((a, b) => a.relativePath.compareTo(b.relativePath));
+    return (folderName: folderName, files: entries);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Resolves & creates the root output directory under Downloads/TextTalk/<safeFolderName> (or fallback).
+Future<String> createDownloadFolderRootImpl(
+  String safeFolderName, {
+  String? rootOverride,
+}) async {
+  if (rootOverride != null && rootOverride.trim().isNotEmpty) {
+    try {
+      final dir = Directory(rootOverride);
+      await dir.create(recursive: true);
+      return dir.path;
+    } catch (_) {
+      return '';
+    }
+  }
+  try {
+    Directory? baseDir;
+    if (Platform.isAndroid) {
+      try {
+        final downloadDir = Directory('/storage/emulated/0/Download/TextTalk');
+        if (!await downloadDir.exists()) {
+          await downloadDir.create(recursive: true);
+        }
+        baseDir = downloadDir;
+      } catch (_) {
+        baseDir = await getExternalStorageDirectory().timeout(const Duration(milliseconds: 800)) ??
+            await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 800));
+      }
+    } else {
+      baseDir = await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 800));
+    }
+    final target = Directory("${baseDir.path}${Platform.pathSeparator}$safeFolderName");
+    await target.create(recursive: true);
+    // Probe writability cleanly under Android Scoped Storage before committing to this root.
+    final probe = File("${target.path}${Platform.pathSeparator}.tt_probe");
+    await probe.writeAsBytes(const [], flush: true);
+    await probe.delete();
+    return target.path;
+  } catch (_) {
+    try {
+      final fallbackDir = await getApplicationDocumentsDirectory().timeout(const Duration(milliseconds: 800));
+      final target = Directory("${fallbackDir.path}${Platform.pathSeparator}$safeFolderName");
+      await target.create(recursive: true);
+      return target.path;
+    } catch (_) {
+      return '';
+    }
+  }
+}
+
+/// Creates an empty 0-byte file on disk (used for empty files inside multi-file folder torrents).
+Future<bool> createEmptyFileImpl(String path) async {
+  try {
+    final file = File(path);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(const [], flush: true);
+    return true;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -254,6 +352,11 @@ Future<bool> openFileInExplorerImpl(String filePath) async {
   if (filePath.trim().isEmpty) return false;
   try {
     if (Platform.isWindows) {
+      final dir = Directory(filePath);
+      if (await dir.exists()) {
+        await Process.run('explorer.exe', [dir.absolute.path]);
+        return true;
+      }
       final file = File(filePath);
       if (await file.exists()) {
         await Process.run('explorer.exe', ['/select,', file.absolute.path]);
@@ -266,6 +369,11 @@ Future<bool> openFileInExplorerImpl(String filePath) async {
       }
       return false;
     } else if (Platform.isMacOS) {
+      final dir = Directory(filePath);
+      if (await dir.exists()) {
+        final res = await Process.run('open', [dir.absolute.path]);
+        return res.exitCode == 0;
+      }
       final file = File(filePath);
       if (await file.exists()) {
         final res = await Process.run('open', ['-R', file.absolute.path]);
@@ -277,7 +385,9 @@ Future<bool> openFileInExplorerImpl(String filePath) async {
       }
       return false;
     } else if (Platform.isLinux) {
-      final dirPath = File(filePath).parent.absolute.path;
+      final dirPath = await Directory(filePath).exists()
+          ? Directory(filePath).absolute.path
+          : File(filePath).parent.absolute.path;
       final res = await Process.run('xdg-open', [dirPath]);
       return res.exitCode == 0;
     } else if (Platform.isAndroid) {

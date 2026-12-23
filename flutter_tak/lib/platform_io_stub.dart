@@ -46,6 +46,20 @@ Future<bool> writeRandomAccessSliceImpl(Object? handle, int offset, Uint8List by
 /// Web stub for closing a disk writer handle.
 Future<void> closeRandomAccessWriterImpl(Object? handle) async {}
 
+/// Web stub for recursive folder scan.
+Future<({String folderName, List<({String relativePath, String fullPath, int size, String sha256Hex})> files})?>
+    scanDirectoryTreeImpl(String dirPath) async => null;
+
+/// Web stub for creating a multi-file download root folder.
+Future<String> createDownloadFolderRootImpl(
+  String safeFolderName, {
+  String? rootOverride,
+}) async =>
+    'web-memory://$safeFolderName';
+
+/// Web stub for writing an empty 0-byte file.
+Future<bool> createEmptyFileImpl(String path) async => true;
+
 /// Web stub for writing test reports.
 Future<void> writeReportFileImpl(String path, String contents) async {}
 

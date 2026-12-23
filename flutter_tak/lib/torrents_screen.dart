@@ -61,6 +61,51 @@ class TorrentsScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _pickAndSeedFolder(BuildContext context) async {
+    if (!inActiveSession || !manager.hasBoundSession) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Join a chat room first to seed folders into the swarm.')),
+      );
+      return;
+    }
+    if (kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Directory seeding is supported on Windows and Android.')),
+      );
+      return;
+    }
+    try {
+      final dirPath = await FilePicker.platform.getDirectoryPath();
+      if (dirPath == null || dirPath.trim().isEmpty) return;
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('📁 Scanning & hashing folder files...')),
+      );
+      final torrent = await manager.createLocalFolderSeed(dirPath: dirPath);
+      if (!context.mounted) return;
+      if (torrent == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Folder had no readable files (or access was denied).')),
+        );
+        return;
+      }
+      await onSeedAdded?.call(torrent);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '📁 Seeding "${torrent.fileName}/" (${torrent.fileCount} files • ${RoomTorrent.formatBytes(torrent.fileSize)})',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Folder seed error: $e')),
+      );
+    }
+  }
+
   Color _stateColor(RoomTorrentState state) {
     switch (state) {
       case RoomTorrentState.seeding:
@@ -133,24 +178,42 @@ class TorrentsScreen extends StatelessWidget {
                             ),
                             SizedBox(height: 2),
                             Text(
-                              'On-demand P2P file magnets shared inside the current room',
+                              'On-demand P2P files & folders shared inside the current room',
                               style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                             ),
                           ],
                         ),
                       ),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF2196F3),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        ),
-                        onPressed: inActiveSession ? () => _pickAndSeedFile(context) : null,
-                        icon: const Icon(Icons.upload_file, size: 16),
-                        label: const Text(
-                          'Seed File',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF2196F3),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            onPressed: inActiveSession ? () => _pickAndSeedFile(context) : null,
+                            icon: const Icon(Icons.upload_file, size: 15),
+                            label: const Text(
+                              'Seed File',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                            ),
+                          ),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF00897B),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            onPressed: inActiveSession ? () => _pickAndSeedFolder(context) : null,
+                            icon: const Icon(Icons.create_new_folder, size: 15),
+                            label: const Text(
+                              'Seed Folder',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -252,7 +315,7 @@ class TorrentsScreen extends StatelessWidget {
                                     children: [
                                       Expanded(
                                         child: Text(
-                                          t.fileName,
+                                          t.isFolder ? '📁 ${t.fileName}/ (${t.fileCount} files)' : t.fileName,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                             color: Colors.white,

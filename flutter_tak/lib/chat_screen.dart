@@ -176,10 +176,13 @@ class ChatScreenState extends State<ChatScreen> {
       sendControlPacket: (pkt) => _sendDirectOrCloud(pkt, alwaysIncludeCloud: false),
       onPeerTorrentAdded: (torrent) {
         if (!mounted) return;
+        final label = torrent.isFolder
+            ? '📁 Shared Folder Torrent: ${torrent.fileName}/ (${torrent.fileCount} files • ${RoomTorrent.formatBytes(torrent.fileSize)})'
+            : '🧲 Shared File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})';
         _addMessage(ChatMessage(
           sender: torrent.ownerHandle,
           senderClientId: torrent.ownerClientId,
-          text: '🧲 Shared File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})',
+          text: label,
           isMe: false,
           isFile: true,
           fileName: torrent.fileName,
@@ -1160,10 +1163,13 @@ class ChatScreenState extends State<ChatScreen> {
 
   void addLocalSeedMessage(RoomTorrent torrent) {
     if (!mounted) return;
+    final label = torrent.isFolder
+        ? '📁 Seeding Folder Torrent: ${torrent.fileName}/ (${torrent.fileCount} files • ${RoomTorrent.formatBytes(torrent.fileSize)})'
+        : '🧲 Seeding File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})';
     _addMessage(ChatMessage(
       sender: widget.handle,
       senderClientId: _effectiveClientId,
-      text: '🧲 Seeding File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})',
+      text: label,
       isMe: true,
       isFile: true,
       fileName: torrent.fileName,

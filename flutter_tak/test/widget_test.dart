@@ -1066,6 +1066,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('ROOM TORRENT SWARM'), findsOneWidget);
+    expect(find.text('Seed File'), findsOneWidget);
+    expect(find.text('Seed Folder'), findsOneWidget);
     expect(find.text('vacation_4k.mp4'), findsOneWidget);
     expect(find.text('Download'), findsOneWidget);
     expect(find.text('Magnet'), findsOneWidget);
@@ -1073,6 +1075,89 @@ void main() {
 
     await manager.clearSession();
     manager.dispose();
+  });
+
+  test('RoomTorrentManager seeds BEP-3 multi-file folder tree, transfers across piece boundaries, and verifies SHA-256', () async {
+    expect(RoomTorrentManager.sanitizeRelativePath('../../Windows/System32/cmd.exe'), 'Windows/System32/cmd.exe');
+
+    final tempDir = Directory.systemTemp.createTempSync('tt_folder_torrent_');
+    final srcRoot = Directory('${tempDir.path}/src_bundle')..createSync();
+    final dstRoot = Directory('${tempDir.path}/dst_bundle');
+    final managerA = RoomTorrentManager();
+    final managerB = RoomTorrentManager();
+
+    try {
+      final readmeFile = File('${srcRoot.path}/docs/readme.txt')..createSync(recursive: true);
+      final part1File = File('${srcRoot.path}/media/part1.bin')..createSync(recursive: true);
+      final part2File = File('${srcRoot.path}/media/sub/part2.bin')..createSync(recursive: true);
+      final emptyFile = File('${srcRoot.path}/empty.flag')..createSync(recursive: true);
+
+      final readmeBytes = Uint8List.fromList(utf8.encode('TextTalk multi-file BEP-3 folder torrent test!'));
+      final part1Bytes = Uint8List.fromList(List<int>.generate(140 * 1024, (i) => (i * 7 + 3) & 0xFF));
+      final part2Bytes = Uint8List.fromList(List<int>.generate(90 * 1024, (i) => (i * 11 + 5) & 0xFF));
+      await readmeFile.writeAsBytes(readmeBytes, flush: true);
+      await part1File.writeAsBytes(part1Bytes, flush: true);
+      await part2File.writeAsBytes(part2Bytes, flush: true);
+      await emptyFile.writeAsBytes(const [], flush: true);
+
+      Future<bool> deliverToB(Map<String, dynamic> pkt) async {
+        return managerB.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+      }
+
+      Future<bool> deliverToA(Map<String, dynamic> pkt) async {
+        return managerA.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+      }
+
+      managerA.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'folder_seed_a',
+        myHandle: 'Alice',
+        sendDirectPacket: deliverToB,
+        sendControlPacket: deliverToB,
+      );
+      managerB.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'folder_leech_b',
+        myHandle: 'Bob',
+        sendDirectPacket: deliverToA,
+        sendControlPacket: deliverToA,
+      );
+
+      final seeded = await managerA.createLocalFolderSeed(dirPath: srcRoot.path);
+      expect(seeded, isNotNull);
+      expect(seeded!.isFolder, isTrue);
+      expect(seeded.fileCount, 4);
+      expect(seeded.state, RoomTorrentState.seeding);
+
+      expect(managerB.torrents.length, 1);
+      final remote = managerB.torrents.first;
+      expect(remote.isFolder, isTrue);
+      expect(remote.fileCount, 4);
+
+      await managerB.startDownload(remote.torrentId, targetPathOverride: dstRoot.path);
+      for (int i = 0; i < 60; i++) {
+        if (remote.state == RoomTorrentState.completed) break;
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+
+      expect(remote.state, RoomTorrentState.completed);
+      expect(remote.seederClientIds, containsAll(['folder_seed_a', 'folder_leech_b']));
+      expect(seeded.seederClientIds, contains('folder_leech_b'));
+
+      expect(await File('${dstRoot.path}/docs/readme.txt').readAsBytes(), readmeBytes);
+      expect(await File('${dstRoot.path}/media/part1.bin').readAsBytes(), part1Bytes);
+      expect(await File('${dstRoot.path}/media/sub/part2.bin').readAsBytes(), part2Bytes);
+      expect(await File('${dstRoot.path}/empty.flag').exists(), isTrue);
+      expect(await File('${dstRoot.path}/empty.flag').length(), 0);
+    } finally {
+      await managerA.clearSession();
+      await managerB.clearSession();
+      managerA.dispose();
+      managerB.dispose();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
   });
 }
 
