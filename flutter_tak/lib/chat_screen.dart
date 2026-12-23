@@ -9,6 +9,7 @@ import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
 import 'room_torrent_manager.dart';
 import 'swarm_tracker_engine.dart';
+import 'emoji_suite.dart';
 import 'theme_engine.dart';
 
 enum MessageStatus { sending, sent, delivered, failed }
@@ -148,8 +149,6 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   bool _showEmojiBar = false;
-
-  final List<String> _quickEmojis = ['👍', '🔥', '🔒', '🚀', '💬', '⚡', '🎧', '🔊', '❤️', '😊'];
 
   @override
   void initState() {
@@ -1598,7 +1597,11 @@ class ChatScreenState extends State<ChatScreen> {
                             const SizedBox(height: 2),
                             Text(
                               msg.text,
-                              style: const TextStyle(color: Colors.white, fontSize: 14),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontFamilyFallback: ThemeEngine.emojiFontFallback,
+                              ),
                             ),
                             if (linkedTorrent != null) ...[
                               const SizedBox(height: 4),
@@ -1688,26 +1691,21 @@ class ChatScreenState extends State<ChatScreen> {
               ),
             ),
 
-            // Emoji Quick Toolbar Bar (Collapsible)
+            // Full Categorized Emoji Suite (Collapsible)
             if (_showEmojiBar)
-              Container(
-                height: 42,
-                color: cardBg,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  itemCount: _quickEmojis.length,
-                  itemBuilder: (ctx, idx) {
-                    final emoji = _quickEmojis[idx];
-                    return InkWell(
-                      onTap: () => _appendEmoji(emoji),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
-                        child: Text(emoji, style: const TextStyle(fontSize: 20)),
-                      ),
-                    );
-                  },
-                ),
+              EmojiSuitePicker(
+                onEmojiSelected: _appendEmoji,
+                onBackspace: () {
+                  final text = _textController.text;
+                  if (text.isEmpty) return;
+                  final chars = text.characters.toList();
+                  chars.removeLast();
+                  final next = chars.join();
+                  _textController.value = TextEditingValue(
+                    text: next,
+                    selection: TextSelection.collapsed(offset: next.length),
+                  );
+                },
               ),
 
             // Input Shelf Bar (Resting flush directly on top of the soft keyboard)
@@ -1722,7 +1720,7 @@ class ChatScreenState extends State<ChatScreen> {
                   IconButton(
                     icon: Icon(_showEmojiBar ? Icons.keyboard : Icons.sentiment_satisfied_alt, color: secondaryAccent),
                     onPressed: () => setState(() => _showEmojiBar = !_showEmojiBar),
-                    tooltip: 'Emoji Quick Toolbar',
+                    tooltip: 'Emoji Suite',
                   ),
                   IconButton(
                     icon: Icon(Icons.attach_file, color: primaryAccent),
@@ -1732,7 +1730,11 @@ class ChatScreenState extends State<ChatScreen> {
                   Expanded(
                     child: TextField(
                       controller: _textController,
-                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontFamilyFallback: ThemeEngine.emojiFontFallback,
+                      ),
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendText(),
                       decoration: InputDecoration(

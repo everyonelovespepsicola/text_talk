@@ -18,6 +18,8 @@ class DarkThemePalette {
 }
 
 class ThemeEngine {
+  static const List<String> emojiFontFallback = ['NotoColorEmoji'];
+
   static const List<DarkThemePalette> themes = [
     DarkThemePalette(
       name: "Tokyo Midnight",
@@ -92,12 +94,19 @@ class ThemeEngine {
   static ThemeData buildTheme(DarkThemePalette palette) {
     final onPrimary = contrastForeground(palette.primaryAccent);
     final subtleSurface = Color.lerp(palette.cardColor, palette.backgroundColor, 0.35)!;
-    return ThemeData.dark().copyWith(
+    final baseTheme = ThemeData.dark();
+    return baseTheme.copyWith(
       scaffoldBackgroundColor: palette.backgroundColor,
       primaryColor: palette.primaryAccent,
       cardColor: palette.cardColor,
       canvasColor: palette.cardColor,
       dividerColor: Color.lerp(palette.cardColor, palette.primaryAccent, 0.22)!,
+      textTheme: baseTheme.textTheme.apply(
+        fontFamilyFallback: emojiFontFallback,
+      ),
+      primaryTextTheme: baseTheme.primaryTextTheme.apply(
+        fontFamilyFallback: emojiFontFallback,
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: palette.cardColor,
         foregroundColor: Colors.white,

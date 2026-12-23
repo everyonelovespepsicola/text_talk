@@ -32,3 +32,7 @@ flutter:
   assets:
     - assets/logo.SVG
     - assets/logo.png
+  fonts:
+    - family: NotoColorEmoji
+      fonts:
+        - asset: assets/fonts/NotoColorEmoji-Regular.ttf

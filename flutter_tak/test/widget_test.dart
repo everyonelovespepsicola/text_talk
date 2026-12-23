@@ -1516,6 +1516,47 @@ void main() {
     seederManager.dispose();
     peerManager.dispose();
   });
+
+  testWidgets('ThemeEngine enables NotoColorEmoji fallback and ChatScreen Emoji Suite inserts & deletes emojis', (WidgetTester tester) async {
+    final theme = ThemeEngine.buildTheme(ThemeEngine.themes.first);
+    expect(theme.textTheme.bodyMedium?.fontFamilyFallback, contains('NotoColorEmoji'));
+
+    final manager = RoomTorrentManager(candidateRootsOverride: const []);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: ChatScreen(
+          handle: 'Alex',
+          roomPin: 'emoji:123',
+          torrentManager: manager,
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Emoji Suite'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Smileys'), findsOneWidget);
+    expect(find.text('Tech'), findsOneWidget);
+
+    await tester.tap(find.text('Tech'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('🛸'));
+    await tester.pump();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller?.text, '🛸');
+
+    await tester.tap(find.byTooltip('Backspace'));
+    await tester.pump();
+    expect(field.controller?.text, '');
+
+    await manager.clearSession();
+    manager.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {
