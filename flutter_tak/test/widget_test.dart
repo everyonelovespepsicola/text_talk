@@ -971,6 +971,54 @@ void main() {
       expect(remoteTorrent.seederClientIds, containsAll(['seed_a', 'leech_b']));
       expect(seeded.seederClientIds, contains('leech_b'));
       expect(await destFile.readAsBytes(), sourceBytes);
+
+      // Concurrent LAN burst regression test: fire all 5 pieces simultaneously without awaiting between them.
+      final burstDest = File('${tempDir.path}/burst_concurrent.7z');
+      final burstManager = RoomTorrentManager();
+      burstManager.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'leech_burst',
+        myHandle: 'Carol',
+        sendDirectPacket: (_) async => true,
+        sendControlPacket: (_) async => true,
+      );
+      await burstManager.handleIncomingPacket({
+        'type': '_torrent_announce',
+        'torrent_id': seeded.torrentId,
+        'file_name': 'big_archive.7z',
+        'file_size': sourceBytes.length,
+        'piece_size': RoomTorrentManager.defaultPieceSize,
+        'total_pieces': 5,
+        'file_sha256': seeded.fileSha256,
+        'owner_handle': 'Alice',
+        'owner_client_id': 'seed_a',
+        'is_seeding': true,
+        'client_id': 'seed_a',
+      });
+      final burstTorrent = burstManager.torrents.first;
+      await burstManager.startDownload(burstTorrent.torrentId, targetPathOverride: burstDest.path);
+      await Future.wait([
+        for (int idx = 0; idx < 5; idx++)
+          burstManager.handleIncomingPacket({
+            'type': '_torrent_piece',
+            'torrent_id': seeded.torrentId,
+            'target_id': 'leech_burst',
+            'piece_idx': idx,
+            'total_pieces': 5,
+            'file_bytes': Uint8List.sublistView(
+              sourceBytes,
+              idx * RoomTorrentManager.defaultPieceSize,
+              (idx + 1) * RoomTorrentManager.defaultPieceSize > sourceBytes.length
+                  ? sourceBytes.length
+                  : (idx + 1) * RoomTorrentManager.defaultPieceSize,
+            ),
+            'client_id': 'seed_a',
+          }),
+      ]);
+      expect(burstTorrent.state, RoomTorrentState.completed);
+      expect(await burstDest.readAsBytes(), sourceBytes);
+      await burstManager.clearSession();
+      burstManager.dispose();
     } finally {
       await managerA.clearSession();
       await managerB.clearSession();

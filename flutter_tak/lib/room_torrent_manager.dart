@@ -94,10 +94,18 @@ class RoomTorrentManager extends ChangeNotifier {
   final List<RoomTorrent> _torrents = [];
   final Map<String, RoomTorrent> _byId = {};
   final Map<String, Object?> _writerHandles = {};
+  final Map<String, Future<void>> _writeChains = {};
   final Map<String, Set<int>> _inFlightPieces = {};
   final Map<String, int> _seederCursor = {};
   final Map<String, Timer> _stallTimers = {};
   final Map<String, DateTime> _lastNotifyAt = {};
+
+  Future<void> _enqueueWrite(String torrentId, Future<void> Function() task) {
+    final prev = _writeChains[torrentId] ?? Future<void>.value();
+    final next = prev.then((_) => task()).catchError((_) {});
+    _writeChains[torrentId] = next;
+    return next;
+  }
 
   String _roomPin = '';
   String _localClientId = '';
@@ -260,6 +268,7 @@ class RoomTorrentManager extends ChangeNotifier {
       }
     } else if (!_writerHandles.containsKey(torrentId) &&
         !torrent.localPath!.startsWith('web-memory://')) {
+      torrent.completedPieces.clear();
       final writer = await openRandomAccessWriterImpl(torrent.localPath!);
       if (writer != null) {
         _writerHandles[torrentId] = writer;
@@ -488,25 +497,33 @@ class RoomTorrentManager extends ChangeNotifier {
           : (rawBytes is List ? Uint8List.fromList(rawBytes.cast<int>()) : null);
       if (sliceBytes == null) return true;
 
-      final offset = pieceIdx * torrent.pieceSize;
-      final writer = _writerHandles[torrentId];
-      if (writer != null) {
-        final wrote = await writeRandomAccessSliceImpl(writer, offset, sliceBytes);
-        if (!wrote) {
-          torrent.state = RoomTorrentState.error;
-          torrent.errorMessage = 'Disk write failed';
-          notifyListeners();
-          return true;
+      // Serialize only the disk write per torrent so fast LAN TCP bursts never overlap RandomAccessFile async I/O
+      // while never holding the write lock across subsequent _requestNextWindow() calls.
+      bool wroteOk = true;
+      await _enqueueWrite(torrentId, () async {
+        if (torrent.state != RoomTorrentState.downloading) return;
+        final offset = pieceIdx * torrent.pieceSize;
+        final writer = _writerHandles[torrentId];
+        if (writer != null) {
+          wroteOk = await writeRandomAccessSliceImpl(writer, offset, sliceBytes);
+        } else {
+          torrent.inMemoryReceiveChunks[pieceIdx] = sliceBytes;
         }
-      } else {
-        torrent.inMemoryReceiveChunks[pieceIdx] = sliceBytes;
+      });
+
+      if (!wroteOk) {
+        torrent.state = RoomTorrentState.error;
+        torrent.errorMessage = 'Disk write failed';
+        notifyListeners();
+        return true;
       }
+      if (torrent.state != RoomTorrentState.downloading) return true;
 
       torrent.completedPieces.add(pieceIdx);
       _inFlightPieces[torrentId]?.remove(pieceIdx);
 
       if (torrent.completedPieces.length >= torrent.totalPieces) {
-        await _finalizeDownload(torrent);
+        await _enqueueWrite(torrentId, () => _finalizeDownload(torrent));
         return true;
       }
 
@@ -602,6 +619,7 @@ class RoomTorrentManager extends ChangeNotifier {
       timer.cancel();
     }
     _stallTimers.clear();
+    _writeChains.clear();
     _inFlightPieces.clear();
     _seederCursor.clear();
     _lastNotifyAt.clear();
