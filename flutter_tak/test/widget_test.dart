@@ -17,6 +17,7 @@ import 'package:text_talk_flutter/rtc_p2p_engine.dart';
 import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/swarm_tracker_engine.dart';
 import 'package:text_talk_flutter/swarm_ws.dart';
+import 'package:text_talk_flutter/theme_engine.dart';
 import 'package:text_talk_flutter/torrents_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
@@ -1372,6 +1373,63 @@ void main() {
 
     expect(find.text('👋 Joined the chat room!'), findsOneWidget);
     expect(find.text(ChatLogic.formatMessageTimestamp(yesterdayTs)), findsOneWidget);
+
+    await manager.clearSession();
+    manager.dispose();
+  });
+
+  testWidgets('Theme palette changes apply to Connection, Torrents, Settings, and Chat screens', (WidgetTester tester) async {
+    final berlin = ThemeEngine.getThemeByName('Berlin Pulse');
+    final paris = ThemeEngine.getThemeByName('Paris Twilight');
+    final manager = RoomTorrentManager(candidateRootsOverride: const []);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(berlin),
+        home: ConnectionScreen(onConnect: (_, __) {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final connScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    expect(connScaffold.backgroundColor, berlin.backgroundColor);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(paris),
+        home: TorrentsScreen(manager: manager, activeRoomPin: 'demo:1234', inActiveSession: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final torrentScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    expect(torrentScaffold.backgroundColor, paris.backgroundColor);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(berlin),
+        home: SettingsScreen(onThemeCityChanged: (_) {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final settingsScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    expect(settingsScaffold.backgroundColor, berlin.backgroundColor);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(paris),
+        home: ChatScreen(
+          handle: 'Alex',
+          roomPin: 'demo:1234',
+          torrentManager: manager,
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final chatScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    final chatAppBar = tester.widget<AppBar>(find.byType(AppBar));
+    expect(chatScaffold.backgroundColor, paris.backgroundColor);
+    expect(chatAppBar.backgroundColor, paris.cardColor);
 
     await manager.clearSession();
     manager.dispose();

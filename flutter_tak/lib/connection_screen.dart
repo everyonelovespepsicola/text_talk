@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'chat_logic.dart';
+import 'theme_engine.dart';
 
 class ConnectionScreen extends StatefulWidget {
   final Function(String handle, String pin) onConnect;
@@ -159,11 +160,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryAccent = theme.colorScheme.primary;
+    final secondaryAccent = theme.colorScheme.secondary;
+    final onPrimary = theme.colorScheme.onPrimary;
+    final cardBg = theme.cardColor;
+    final nestedBg = ThemeEngine.nestedSurface(context);
+    final inputBg = ThemeEngine.inputSurface(context);
     final lastParts = ChatLogic.splitRoomKey(_lastSavedRoomKey);
     final hasSavedRoom = _lastSavedRoomKey.isNotEmpty;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0B0C10),
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(14.0),
@@ -180,10 +188,10 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     height: 38,
                   ),
                   const SizedBox(width: 10),
-                  const Text(
+                  Text(
                     'TextTalk E2EE',
                     style: TextStyle(
-                      color: Color(0xFF4DEAEA),
+                      color: secondaryAccent,
                       fontSize: 22,
                       fontWeight: FontWeight.bold,
                     ),
@@ -197,7 +205,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(14.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF141A28),
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Column(
@@ -266,7 +274,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         if (hasSavedRoom) ...[
                           IconButton(
                             tooltip: 'Copy Room Magnet Link',
-                            icon: const Icon(Icons.link, color: Color(0xFF4DEAEA), size: 20),
+                            icon: Icon(Icons.link, color: secondaryAccent, size: 20),
                             onPressed: () {
                               final magnet = ChatLogic.buildMagnetUri(_lastSavedRoomKey);
                               Clipboard.setData(ClipboardData(text: magnet));
@@ -277,8 +285,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           ),
                           ElevatedButton(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF2196F3),
-                              foregroundColor: Colors.white,
+                              backgroundColor: primaryAccent,
+                              foregroundColor: onPrimary,
                               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
@@ -300,7 +308,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(14.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF12141F),
+                  color: nestedBg,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Column(
@@ -322,7 +330,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         hintText: 'Your Name / Handle (e.g. Alex)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
-                        fillColor: const Color(0xFF0A0C12),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(8),
@@ -338,7 +346,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         hintText: 'Room Name (e.g. workshop)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
-                        fillColor: const Color(0xFF0A0C12),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(8),
@@ -354,7 +362,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         hintText: 'Secret PIN (e.g. 482910 or phrase)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
-                        fillColor: const Color(0xFF0A0C12),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(8),
@@ -362,7 +370,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         ),
                         suffixIcon: IconButton(
                           tooltip: 'Generate 6-digit Secret PIN',
-                          icon: const Icon(Icons.casino_outlined, color: Color(0xFF4DEAEA), size: 20),
+                          icon: Icon(Icons.casino_outlined, color: secondaryAccent, size: 20),
                           onPressed: _fillGeneratedPin,
                         ),
                       ),
@@ -381,8 +389,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         Expanded(
                           child: ElevatedButton(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF2196F3),
-                              foregroundColor: Colors.white,
+                              backgroundColor: primaryAccent,
+                              foregroundColor: onPrimary,
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
@@ -430,7 +438,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(14.0),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF11131B),
+                    color: nestedBg,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: const Text(
@@ -452,7 +460,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     final titleText = roomName.isNotEmpty ? 'Room: $roomName' : 'Room PIN: $pin';
                     final subtitleText = roomName.isNotEmpty ? 'PIN: $pin • $seen' : 'Last active: $seen';
                     return Card(
-                      color: const Color(0xFF11131B),
+                      color: nestedBg,
                       margin: const EdgeInsets.only(bottom: 8.0),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       child: Padding(
@@ -477,8 +485,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                             ),
                             ElevatedButton(
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF2196F3),
-                                foregroundColor: Colors.white,
+                                backgroundColor: primaryAccent,
+                                foregroundColor: onPrimary,
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                               ),
                               onPressed: () => _handleConnectRoom(rawKey),

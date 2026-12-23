@@ -68,20 +68,61 @@ class ThemeEngine {
     return themes[rand.nextInt(themes.length)];
   }
 
+  static Color contrastForeground(Color background) {
+    return ThemeData.estimateBrightnessForColor(background) == Brightness.light
+        ? Colors.black
+        : Colors.white;
+  }
+
+  static Color nestedSurface(BuildContext context) {
+    final theme = Theme.of(context);
+    return Color.lerp(theme.cardColor, theme.scaffoldBackgroundColor, 0.35)!;
+  }
+
+  static Color inputSurface(BuildContext context) {
+    final bg = Theme.of(context).scaffoldBackgroundColor;
+    return Color.lerp(bg, Colors.black, 0.18)!;
+  }
+
+  static Color accentBorder(BuildContext context) {
+    final theme = Theme.of(context);
+    return Color.lerp(theme.cardColor, theme.colorScheme.primary, 0.28)!;
+  }
+
   static ThemeData buildTheme(DarkThemePalette palette) {
+    final onPrimary = contrastForeground(palette.primaryAccent);
+    final subtleSurface = Color.lerp(palette.cardColor, palette.backgroundColor, 0.35)!;
     return ThemeData.dark().copyWith(
       scaffoldBackgroundColor: palette.backgroundColor,
       primaryColor: palette.primaryAccent,
+      cardColor: palette.cardColor,
+      canvasColor: palette.cardColor,
+      dividerColor: Color.lerp(palette.cardColor, palette.primaryAccent, 0.22)!,
+      appBarTheme: AppBarTheme(
+        backgroundColor: palette.cardColor,
+        foregroundColor: Colors.white,
+        elevation: 1,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: palette.cardColor,
+        contentTextStyle: const TextStyle(color: Colors.white),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: palette.cardColor,
+      ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          foregroundColor: Colors.white,
+          foregroundColor: onPrimary,
           backgroundColor: palette.primaryAccent,
         ),
       ),
       colorScheme: ColorScheme.dark(
         primary: palette.primaryAccent,
+        onPrimary: onPrimary,
         secondary: palette.secondaryAccent,
+        onSecondary: contrastForeground(palette.secondaryAccent),
         surface: palette.cardColor,
+        surfaceContainerHighest: subtleSurface,
       ),
     );
   }

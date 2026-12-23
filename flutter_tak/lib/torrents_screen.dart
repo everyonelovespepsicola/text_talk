@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'chat_logic.dart';
 import 'room_torrent_manager.dart';
+import 'theme_engine.dart';
 
 /// Displays and controls all loaded P2P file torrents inside the active chat room.
 class TorrentsScreen extends StatelessWidget {
@@ -144,8 +145,17 @@ class TorrentsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryAccent = theme.colorScheme.primary;
+    final secondaryAccent = theme.colorScheme.secondary;
+    final onPrimary = theme.colorScheme.onPrimary;
+    final cardBg = theme.cardColor;
+    final nestedBg = ThemeEngine.nestedSurface(context);
+    final inputBg = ThemeEngine.inputSurface(context);
+    final borderAccent = ThemeEngine.accentBorder(context);
+
     return Scaffold(
-      backgroundColor: const Color(0xFF0B0C10),
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: SafeArea(
         child: ListenableBuilder(
           listenable: manager,
@@ -166,20 +176,20 @@ class TorrentsScreen extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
                   child: Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               'ROOM TORRENT SWARM',
                               style: TextStyle(
-                                color: Color(0xFF4DEAEA),
+                                color: secondaryAccent,
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
-                            SizedBox(height: 2),
-                            Text(
+                            const SizedBox(height: 2),
+                            const Text(
                               'On-demand P2P files & folders shared inside the current room',
                               style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                             ),
@@ -191,8 +201,8 @@ class TorrentsScreen extends StatelessWidget {
                         children: [
                           ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF2196F3),
-                              foregroundColor: Colors.white,
+                              backgroundColor: primaryAccent,
+                              foregroundColor: onPrimary,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                             ),
                             onPressed: inActiveSession ? () => _pickAndSeedFile(context) : null,
@@ -226,7 +236,7 @@ class TorrentsScreen extends StatelessWidget {
                   margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF141A28),
+                    color: cardBg,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Row(
@@ -247,8 +257,8 @@ class TorrentsScreen extends StatelessWidget {
                       ),
                       Text(
                         'Loaded: ${items.length}  •  Seed: $seedingCount  •  DL: $downloadingCount',
-                        style: const TextStyle(
-                          color: Color(0xFF4DEAEA),
+                        style: TextStyle(
+                          color: secondaryAccent,
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
                         ),
@@ -303,7 +313,7 @@ class TorrentsScreen extends StatelessWidget {
                               margin: const EdgeInsets.only(bottom: 10),
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF12141F),
+                                color: nestedBg,
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(
                                   color: badgeColor.withAlpha(80),
@@ -355,7 +365,7 @@ class TorrentsScreen extends StatelessWidget {
                                     child: LinearProgressIndicator(
                                       value: t.progress,
                                       minHeight: 6,
-                                      backgroundColor: const Color(0xFF0A0C12),
+                                      backgroundColor: inputBg,
                                       valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
                                     ),
                                   ),
@@ -415,8 +425,8 @@ class TorrentsScreen extends StatelessWidget {
                                           !t.localPath!.startsWith('web-memory://'))
                                         ElevatedButton.icon(
                                           style: ElevatedButton.styleFrom(
-                                            backgroundColor: const Color(0xFF2196F3),
-                                            foregroundColor: Colors.white,
+                                            backgroundColor: primaryAccent,
+                                            foregroundColor: onPrimary,
                                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                           ),
                                           onPressed: () => ChatLogic.openFileInExplorer(t.localPath!),
@@ -428,8 +438,8 @@ class TorrentsScreen extends StatelessWidget {
                                         ),
                                       OutlinedButton.icon(
                                         style: OutlinedButton.styleFrom(
-                                          foregroundColor: const Color(0xFF4DEAEA),
-                                          side: const BorderSide(color: Color(0xFF2C3A4F)),
+                                          foregroundColor: secondaryAccent,
+                                          side: BorderSide(color: borderAccent),
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                         ),
                                         onPressed: () {

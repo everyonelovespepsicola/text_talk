@@ -214,11 +214,18 @@ class _MainTabShellState extends State<MainTabShell> {
         builder: (context, _) {
           final torrentCount = _torrentManager.torrents.length;
           final torrentsLabel = torrentCount > 0 ? '[TORRENTS ($torrentCount)]' : '[TORRENTS]';
+          final inactiveButtonBg = Color.lerp(
+            widget.activePalette.cardColor,
+            widget.activePalette.backgroundColor,
+            0.35,
+          )!;
           return Container(
             height: 54,
             decoration: BoxDecoration(
               color: widget.activePalette.backgroundColor,
-              border: const Border(top: BorderSide(color: Color(0xFF161922), width: 1)),
+              border: Border(
+                top: BorderSide(color: widget.activePalette.cardColor, width: 1),
+              ),
             ),
             child: Row(
               children: [
@@ -227,6 +234,7 @@ class _MainTabShellState extends State<MainTabShell> {
                     label: '[CONNECT]',
                     index: 0,
                     activeColor: widget.activePalette.primaryAccent,
+                    inactiveColor: inactiveButtonBg,
                   ),
                 ),
                 Expanded(
@@ -234,6 +242,7 @@ class _MainTabShellState extends State<MainTabShell> {
                     label: '[CHAT]',
                     index: 1,
                     activeColor: widget.activePalette.primaryAccent,
+                    inactiveColor: inactiveButtonBg,
                   ),
                 ),
                 Expanded(
@@ -241,6 +250,7 @@ class _MainTabShellState extends State<MainTabShell> {
                     label: torrentsLabel,
                     index: 2,
                     activeColor: widget.activePalette.primaryAccent,
+                    inactiveColor: inactiveButtonBg,
                   ),
                 ),
                 Expanded(
@@ -248,6 +258,7 @@ class _MainTabShellState extends State<MainTabShell> {
                     label: '[SETTINGS]',
                     index: 3,
                     activeColor: widget.activePalette.primaryAccent,
+                    inactiveColor: inactiveButtonBg,
                   ),
                 ),
                 if (kTextTalkTestMode)
@@ -256,6 +267,7 @@ class _MainTabShellState extends State<MainTabShell> {
                       label: '[TEST]',
                       index: 4,
                       activeColor: const Color(0xFF9C27B0),
+                      inactiveColor: inactiveButtonBg,
                     ),
                   ),
               ],
@@ -270,21 +282,23 @@ class _MainTabShellState extends State<MainTabShell> {
     required String label,
     required int index,
     required Color activeColor,
+    required Color inactiveColor,
   }) {
     final isSelected = _currentIndex == index;
+    final fg = isSelected ? ThemeEngine.contrastForeground(activeColor) : Colors.white;
     return InkWell(
       onTap: () => _switchTab(index),
       child: Container(
         alignment: Alignment.center,
         margin: const EdgeInsets.all(4.0),
         decoration: BoxDecoration(
-          color: isSelected ? activeColor : const Color(0xFF161820),
+          color: isSelected ? activeColor : inactiveColor,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: Colors.white,
+            color: fg,
             fontSize: 12,
             fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
           ),

@@ -329,8 +329,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryAccent = theme.colorScheme.primary;
+    final secondaryAccent = theme.colorScheme.secondary;
+    final onPrimary = theme.colorScheme.onPrimary;
+    final cardBg = theme.cardColor;
+    final nestedBg = ThemeEngine.nestedSurface(context);
+    final inputBg = ThemeEngine.inputSurface(context);
+    final borderAccent = ThemeEngine.accentBorder(context);
+
     return Scaffold(
-      backgroundColor: const Color(0xFF0B0C10),
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(14.0),
@@ -338,10 +347,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'RELAY SERVER & PRIVACY CONTROLS',
                 style: TextStyle(
-                  color: Color(0xFF4DEAEA),
+                  color: secondaryAccent,
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                 ),
@@ -353,25 +362,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF141A28),
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF1E3A5F), width: 1),
+                  border: Border.all(color: borderAccent, width: 1),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
                                 '🧲 TORRENT SWARM SIGNALING (DEFAULT)',
-                                style: TextStyle(color: Color(0xFF4DEAEA), fontWeight: FontWeight.bold, fontSize: 12),
+                                style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
                               ),
-                              SizedBox(height: 2),
-                              Text(
+                              const SizedBox(height: 2),
+                              const Text(
                                 'Uses fixed Room info_hash on wss:// trackers to open direct P2P WebRTC without ntfy limits',
                                 style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                               ),
@@ -380,7 +389,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         Switch(
                           value: _useSwarmTrackers,
-                          activeThumbColor: const Color(0xFF4DEAEA),
+                          activeThumbColor: secondaryAccent,
                           onChanged: _toggleSwarmTrackers,
                         ),
                       ],
@@ -390,8 +399,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       children: [
                         ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF2196F3),
-                            foregroundColor: Colors.white,
+                            backgroundColor: primaryAccent,
+                            foregroundColor: onPrimary,
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           ),
                           onPressed: _isScanningNodes ? null : _scanAllTrackersAndRelays,
@@ -449,7 +458,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF12141F),
+                  color: nestedBg,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Row(
@@ -489,16 +498,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF141D2D),
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF1E3A5F), width: 1),
+                  border: Border.all(color: borderAccent, width: 1),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'NETWORK TRANSPORT PIPELINE MODE:',
-                      style: TextStyle(color: Color(0xFF4DEAEA), fontWeight: FontWeight.bold, fontSize: 12),
+                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                     const SizedBox(height: 4),
                     const Text(
@@ -512,7 +521,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         children: [
                           RadioListTile<String>(
                             dense: true,
-                            activeColor: const Color(0xFF4DEAEA),
+                            activeColor: secondaryAccent,
                             contentPadding: EdgeInsets.zero,
                             title: const Text('🧲 Torrent Swarm (Default - WebTorrent + LAN)', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
                             subtitle: const Text('Decentralized wss:// trackers + LAN P2P + cloud fallback', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
@@ -522,7 +531,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           RadioListTile<String>(
                             dense: true,
-                            activeColor: const Color(0xFF4DEAEA),
+                            activeColor: secondaryAccent,
                             contentPadding: EdgeInsets.zero,
                             title: const Text('⚡ Auto (Smart Network Probe)', style: TextStyle(color: Colors.white, fontSize: 13)),
                             subtitle: const Text('Probes network on launch & auto-selects optimal route', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
@@ -532,7 +541,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           RadioListTile<String>(
                             dense: true,
-                            activeColor: const Color(0xFF2196F3),
+                            activeColor: primaryAccent,
                             contentPadding: EdgeInsets.zero,
                             title: const Text('🌐 HTTP / Cloud Relay Only', style: TextStyle(color: Colors.white, fontSize: 13)),
                             subtitle: const Text('Disable Torrent Swarm & use HTTP ntfy relay below', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
@@ -575,7 +584,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF12141F),
+                  color: nestedBg,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Column(
@@ -603,11 +612,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         }
                         return DropdownButtonFormField<String>(
                           value: _selectedPreset,
-                          dropdownColor: const Color(0xFF1A1D28),
+                          dropdownColor: cardBg,
                           style: const TextStyle(color: Colors.white, fontSize: 14),
                           decoration: InputDecoration(
                             filled: true,
-                            fillColor: const Color(0xFF0D0F16),
+                            fillColor: inputBg,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                           ),
@@ -626,15 +635,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF12141F),
+                  color: nestedBg,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Custom Private Relay Setup:',
-                      style: TextStyle(color: Color(0xFFFFB74D), fontWeight: FontWeight.bold, fontSize: 13),
+                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 13),
                     ),
                     const SizedBox(height: 8),
                     TextField(
@@ -644,7 +653,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         hintText: 'Server IP / Host (e.g. 103.89.15.65)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
-                        fillColor: const Color(0xFF0D0F16),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                       ),
@@ -658,7 +667,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         hintText: 'Relay Port (Default: 21116)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
-                        fillColor: const Color(0xFF0D0F16),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                       ),
@@ -671,7 +680,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         hintText: 'Server Public Key (Optional)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
-                        fillColor: const Color(0xFF0D0F16),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                       ),
@@ -681,8 +690,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       width: double.infinity,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF2196F3),
-                          foregroundColor: Colors.white,
+                          backgroundColor: primaryAccent,
+                          foregroundColor: onPrimary,
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
@@ -700,15 +709,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF141A28),
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: borderAccent, width: 1),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'FEATURE VISIBILITY & PRIVACY CONTROLS',
-                      style: TextStyle(color: Color(0xFFFFB74D), fontWeight: FontWeight.bold, fontSize: 12),
+                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
                     const Text(
@@ -727,15 +737,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       runSpacing: 6,
                       children: [
                         for (final opt in const ['all', '12h', '5m', '5s'])
-                          ChoiceChip(
-                            label: Text(
-                              opt == 'all' ? 'all (Unlimited)' : opt,
-                              style: const TextStyle(color: Colors.white, fontSize: 11),
-                            ),
-                            selected: _historySinceController.text.trim().toLowerCase() == opt,
-                            selectedColor: const Color(0xFF1E6091),
-                            backgroundColor: const Color(0xFF0D0F16),
-                            onSelected: (_) => _saveHistorySince(opt),
+                          Builder(
+                            builder: (context) {
+                              final isChipSelected =
+                                  _historySinceController.text.trim().toLowerCase() == opt;
+                              return ChoiceChip(
+                                label: Text(
+                                  opt == 'all' ? 'all (Unlimited)' : opt,
+                                  style: TextStyle(
+                                    color: isChipSelected ? onPrimary : Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: isChipSelected ? FontWeight.bold : FontWeight.normal,
+                                  ),
+                                ),
+                                selected: isChipSelected,
+                                selectedColor: primaryAccent,
+                                backgroundColor: inputBg,
+                                onSelected: (_) => _saveHistorySince(opt),
+                              );
+                            },
                           ),
                       ],
                     ),
@@ -751,7 +771,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               hintText: 'all, 12h, 5m, or 5s',
                               hintStyle: const TextStyle(color: Color(0xFF506070)),
                               filled: true,
-                              fillColor: const Color(0xFF0D0F16),
+                              fillColor: inputBg,
                               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                             ),
@@ -760,8 +780,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(width: 8),
                         ElevatedButton(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF2196F3),
-                            foregroundColor: Colors.white,
+                            backgroundColor: primaryAccent,
+                            foregroundColor: onPrimary,
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           ),
                           onPressed: () => _saveHistorySince(),
@@ -769,7 +789,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ],
                     ),
-                    const Divider(color: Color(0xFF202636), height: 22),
+                    Divider(color: borderAccent, height: 22),
                     const Text(
                       'Active App Theme Palette:',
                       style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
@@ -777,11 +797,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
                       value: _selectedCityTheme,
-                      dropdownColor: const Color(0xFF1A1D28),
+                      dropdownColor: cardBg,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
                         filled: true,
-                        fillColor: const Color(0xFF0D0F16),
+                        fillColor: inputBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                       ),

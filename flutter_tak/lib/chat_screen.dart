@@ -11,6 +11,7 @@ import 'rtc_p2p_engine.dart';
 import 'room_torrent_manager.dart';
 import 'swarm_tracker_engine.dart';
 import 'platform_io.dart';
+import 'theme_engine.dart';
 
 enum MessageStatus { sending, sent, delivered, failed }
 
@@ -1184,7 +1185,7 @@ class ChatScreenState extends State<ChatScreen> {
   Future<void> _showAttachmentPickerMenu() async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF141824),
+      backgroundColor: Theme.of(context).cardColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
       ),
@@ -1594,8 +1595,18 @@ class ChatScreenState extends State<ChatScreen> {
     return _getSenderBubbleColor(sender, isMe, senderClientId: senderClientId);
   }
 
-  Color _getSenderBubbleColor(String sender, bool isMe, {String? senderClientId}) {
-    if (isMe) return const Color(0xFF1E6091);
+  Color _getSenderBubbleColor(
+    String sender,
+    bool isMe, {
+    String? senderClientId,
+    Color? primaryAccent,
+  }) {
+    if (isMe) {
+      if (primaryAccent != null) {
+        return Color.lerp(primaryAccent, Colors.black, 0.45)!;
+      }
+      return const Color(0xFF1E6091);
+    }
     if (sender == 'System') return const Color(0xFF006064);
 
     final key = (senderClientId != null && senderClientId.isNotEmpty)
@@ -1635,11 +1646,19 @@ class ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryAccent = theme.colorScheme.primary;
+    final secondaryAccent = theme.colorScheme.secondary;
+    final onPrimary = theme.colorScheme.onPrimary;
+    final cardBg = theme.cardColor;
+    final inputBarBg = ThemeEngine.nestedSurface(context);
+    final inputFieldBg = ThemeEngine.inputSurface(context);
+
     return Scaffold(
-      backgroundColor: const Color(0xFF0A0C10),
+      backgroundColor: theme.scaffoldBackgroundColor,
       resizeToAvoidBottomInset: true, // Native Flutter IME keyboard viewport alignment
       appBar: AppBar(
-        backgroundColor: const Color(0xFF11141A),
+        backgroundColor: cardBg,
         elevation: 1,
         automaticallyImplyLeading: false,
         title: Column(
@@ -1647,7 +1666,7 @@ class ChatScreenState extends State<ChatScreen> {
           children: [
             Text(
               'Room: ${ChatLogic.formatRoomDisplay(widget.roomPin)} | User: ${widget.handle}',
-              style: const TextStyle(color: Color(0xFF4DEAEA), fontSize: 14, fontWeight: FontWeight.bold),
+              style: TextStyle(color: secondaryAccent, fontSize: 14, fontWeight: FontWeight.bold),
             ),
             Text(
               _connectionStatusText,
@@ -1666,7 +1685,7 @@ class ChatScreenState extends State<ChatScreen> {
         actions: [
           IconButton(
             tooltip: 'Copy Room Magnet Link',
-            icon: const Icon(Icons.link, color: Color(0xFF4DEAEA), size: 20),
+            icon: Icon(Icons.link, color: secondaryAccent, size: 20),
             onPressed: () {
               final magnet = ChatLogic.buildMagnetUri(widget.roomPin);
               Clipboard.setData(ClipboardData(text: magnet));
@@ -1705,6 +1724,7 @@ class ChatScreenState extends State<ChatScreen> {
                     msg.sender,
                     msg.isMe,
                     senderClientId: msg.senderClientId,
+                    primaryAccent: primaryAccent,
                   );
                   final canOpenFile = msg.isFile && (msg.filePath?.isNotEmpty ?? false);
                   final linkedTorrent = msg.torrentId != null
@@ -1763,7 +1783,7 @@ class ChatScreenState extends State<ChatScreen> {
                             Text(
                               msg.isMe ? "You" : msg.sender,
                               style: TextStyle(
-                                color: msg.isMe ? const Color(0xFF70D0FF) : const Color(0xFFFFD0FF),
+                                color: msg.isMe ? secondaryAccent : const Color(0xFFFFD0FF),
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -1865,7 +1885,7 @@ class ChatScreenState extends State<ChatScreen> {
             if (_showEmojiBar)
               Container(
                 height: 42,
-                color: const Color(0xFF141822),
+                color: cardBg,
                 child: ListView.builder(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1886,19 +1906,19 @@ class ChatScreenState extends State<ChatScreen> {
             // Input Shelf Bar (Resting flush directly on top of the soft keyboard)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 6.0),
-              decoration: const BoxDecoration(
-                color: Color(0xFF101218),
-                border: Border(top: BorderSide(color: Color(0xFF1E222D), width: 1)),
+              decoration: BoxDecoration(
+                color: inputBarBg,
+                border: Border(top: BorderSide(color: cardBg, width: 1)),
               ),
               child: Row(
                 children: [
                   IconButton(
-                    icon: Icon(_showEmojiBar ? Icons.keyboard : Icons.sentiment_satisfied_alt, color: const Color(0xFF4DEAEA)),
+                    icon: Icon(_showEmojiBar ? Icons.keyboard : Icons.sentiment_satisfied_alt, color: secondaryAccent),
                     onPressed: () => setState(() => _showEmojiBar = !_showEmojiBar),
                     tooltip: 'Emoji Quick Toolbar',
                   ),
                   IconButton(
-                    icon: const Icon(Icons.attach_file, color: Color(0xFF2196F3)),
+                    icon: Icon(Icons.attach_file, color: primaryAccent),
                     onPressed: _showAttachmentPickerMenu,
                     tooltip: 'Send File or Folder',
                   ),
@@ -1912,7 +1932,7 @@ class ChatScreenState extends State<ChatScreen> {
                         hintText: 'Type message...',
                         hintStyle: const TextStyle(color: Color(0xFF607080)),
                         filled: true,
-                        fillColor: const Color(0xFF1A1D26),
+                        fillColor: inputFieldBg,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(20),
@@ -1924,8 +1944,8 @@ class ChatScreenState extends State<ChatScreen> {
                   const SizedBox(width: 4),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2196F3),
-                      foregroundColor: Colors.white,
+                      backgroundColor: primaryAccent,
+                      foregroundColor: onPrimary,
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                     ),
