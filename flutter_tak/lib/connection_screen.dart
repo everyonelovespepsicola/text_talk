@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'chat_logic.dart';
 
@@ -18,6 +19,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   List<Map<String, String>> _recentPeers = [];
   String _lastSavedRoomKey = "";
   String _activeRelayName = ChatLogic.defaultRelayName;
+  bool _useSwarmTrackers = true;
 
   @override
   void initState() {
@@ -41,6 +43,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final savedConfig = await ChatLogic.loadUserConfig();
     final activeRelay = await ChatLogic.loadActiveRelay();
     final peers = await ChatLogic.loadRecentPeers();
+    final useSwarm = await ChatLogic.loadUseSwarmTrackers();
 
     if (savedConfig['user_name'] != null && savedConfig['user_name']!.isNotEmpty) {
       if (_handleController.text.isEmpty) {
@@ -51,6 +54,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       setState(() {
         _recentPeers = peers;
         _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
+        _useSwarmTrackers = useSwarm;
         _lastSavedRoomKey = (savedConfig['room_pin'] ?? '').trim();
       });
     }
@@ -92,17 +96,26 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     if (presetRoomKey != null && presetRoomKey.trim().isNotEmpty) {
       roomKey = presetRoomKey.trim();
     } else {
-      final roomName = _roomNameController.text.trim();
-      final pin = _pinController.text.trim();
-      if (roomName.isEmpty || pin.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please enter both Room Name and Secret PIN (or tap Create Room)!'),
-          ),
-        );
-        return;
+      final rawRoomInput = _roomNameController.text.trim();
+      final parsedMagnet = ChatLogic.parseMagnetUri(rawRoomInput);
+      if (parsedMagnet != null) {
+        roomKey = parsedMagnet.roomKey;
+        if (parsedMagnet.trackers.isNotEmpty) {
+          await ChatLogic.saveSwarmTrackers(parsedMagnet.trackers);
+        }
+      } else {
+        final roomName = rawRoomInput;
+        final pin = _pinController.text.trim();
+        if (roomName.isEmpty || pin.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Please enter both Room Name and Secret PIN (or paste a magnet link / tap Create Room)!'),
+            ),
+          );
+          return;
+        }
+        roomKey = ChatLogic.composeRoomKey(roomName, pin);
       }
-      roomKey = ChatLogic.composeRoomKey(roomName, pin);
     }
 
     await ChatLogic.saveUserConfig(handle, roomKey);
@@ -203,7 +216,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         ),
                         Flexible(
                           child: Text(
-                            '[ONLINE: ${_activeRelayName.toUpperCase()}]',
+                            _useSwarmTrackers
+                                ? '[SWARM P2P + LAN | RELAY BACKUP]'
+                                : '[ONLINE: ${_activeRelayName.toUpperCase()}]',
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               color: Color(0xFF4CAF50),
@@ -248,7 +263,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                             ],
                           ),
                         ),
-                        if (hasSavedRoom)
+                        if (hasSavedRoom) ...[
+                          IconButton(
+                            tooltip: 'Copy Room Magnet Link',
+                            icon: const Icon(Icons.link, color: Color(0xFF4DEAEA), size: 20),
+                            onPressed: () {
+                              final magnet = ChatLogic.buildMagnetUri(_lastSavedRoomKey);
+                              Clipboard.setData(ClipboardData(text: magnet));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('🧲 Room Magnet link copied!')),
+                              );
+                            },
+                          ),
                           ElevatedButton(
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFF2196F3),
@@ -261,6 +287,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                             onPressed: () => _handleConnectRoom(_lastSavedRoomKey),
                             child: const Text('Rejoin', style: TextStyle(fontWeight: FontWeight.bold)),
                           ),
+                        ],
                       ],
                     ),
                   ],

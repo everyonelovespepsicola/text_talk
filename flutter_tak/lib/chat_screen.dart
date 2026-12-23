@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'chat_logic.dart';
 import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
+import 'swarm_tracker_engine.dart';
 import 'platform_io.dart';
 
 enum MessageStatus { sending, sent, delivered, failed }
@@ -73,12 +75,15 @@ class ChatScreenState extends State<ChatScreen> {
   StreamSubscription<Map<String, dynamic>>? _socketMsgSub;
   StreamSubscription<String>? _rtcStatusSub;
   StreamSubscription<Map<String, dynamic>>? _rtcMsgSub;
+  StreamSubscription<String>? _swarmStatusSub;
 
   late final P2pSocketEngine _p2pSocketEngine;
   late final bool _ownsSocketEngine;
   late final bool _ownsRtcEngine;
   RtcP2pEngine? _rtcP2pEngine;
-  String _connectionStatusText = "🌐 E2EE CLOUD RELAY";
+  SwarmTrackerEngine? _swarmTrackerEngine;
+  bool _useSwarmTrackers = true;
+  String _connectionStatusText = "🧲 SEEKING SWARM PEERS";
 
   final Map<String, Map<int, String>> _incomingFileChunks = {};
   final Map<String, Map<int, Uint8List>> _incomingBinaryFileChunks = {};
@@ -95,7 +100,44 @@ class ChatScreenState extends State<ChatScreen> {
   final Map<String, Set<String>> _rtcBridgedLanPeersByGateway = {};
   final Set<String> _rtcObservedBridgedPeerIds = {};
   final Map<String, Color> _assignedSenderColors = {};
+  final Map<String, Map<int, Map<String, dynamic>>> _roomFeedLog = {};
+  int _localFeedSeq = 0;
+  Timer? _cloudJoinFallbackTimer;
   bool _wasLanGateway = true;
+
+  void _recordFeedPacket(Map<String, dynamic> packet) {
+    final type = (packet['type'] ?? '').toString();
+    final msgId = (packet['msg_id'] ?? '').toString();
+    if (type != 'text' || msgId.startsWith('join_')) return;
+    final author = (packet['feed_author'] ?? packet['client_id'] ?? '').toString();
+    final rawSeq = packet['feed_seq'];
+    final seq = rawSeq is int ? rawSeq : int.tryParse('${rawSeq ?? ''}');
+    if (author.isEmpty || seq == null || seq <= 0) return;
+
+    final cleanCopy = Map<String, dynamic>.from(packet)..remove('_relay_time');
+    final authorLog = _roomFeedLog.putIfAbsent(author, () => {});
+    authorLog[seq] = cleanCopy;
+    if (authorLog.length > 100) {
+      final oldestKey = authorLog.keys.reduce((a, b) => a < b ? a : b);
+      authorLog.remove(oldestKey);
+    }
+  }
+
+  void _sendFeedHave() {
+    if (!_hasAnyDirectP2p) return;
+    final summary = <String, int>{};
+    _roomFeedLog.forEach((author, entries) {
+      if (entries.isNotEmpty) {
+        summary[author] = entries.keys.reduce((a, b) => a > b ? a : b);
+      }
+    });
+    if (summary.isEmpty) return;
+    unawaited(_sendDirectAll({
+      'type': '_feed_have',
+      'client_id': _effectiveClientId,
+      'feeds': summary,
+    }));
+  }
 
   void _cacheSentChunk(String fileId, int idx, Map<String, dynamic> pkt) {
     if (!_recentSentFileChunks.containsKey(fileId) && _recentSentFileChunks.length >= 2) {
@@ -271,12 +313,17 @@ class ChatScreenState extends State<ChatScreen> {
     final nowGateway = _isLanGateway;
 
     if (!nowGateway) {
-      // Non-leader delegates outside WebRTC/ntfy to the elected LAN gateway leader.
+      // Non-leader delegates outside WebRTC/Swarm/ntfy to the elected LAN gateway leader.
+      _cloudJoinFallbackTimer?.cancel();
+      unawaited(_swarmTrackerEngine?.stop());
       if (_rtcP2pEngine != null &&
           (_rtcP2pEngine!.knownPeerIds.isNotEmpty || _rtcP2pEngine!.isConnected)) {
         unawaited(_rtcP2pEngine!.closeAll());
       }
     } else {
+      if (_useSwarmTrackers && _swarmTrackerEngine != null) {
+        unawaited(_swarmTrackerEngine!.start());
+      }
       // Close any redundant WebRTC session for peers now directly reachable on LAN.
       for (final lanId in lanIds) {
         if (_rtcP2pEngine?.knownPeerIds.contains(lanId) ?? false) {
@@ -294,9 +341,15 @@ class ChatScreenState extends State<ChatScreen> {
       _broadcastGatewayState();
     }
 
+    if (hasLanConnectedPeers) {
+      _sendFeedHave();
+    }
+
     _wasLanGateway = nowGateway;
     _refreshConnectionStatusText();
   }
+
+  bool get hasLanConnectedPeers => _p2pSocketEngine.isDirectConnected;
 
   int _effectiveRtcTotalPeerCount() {
     final directRtcIds = _rtcP2pEngine?.openPeerIds ?? const <String>{};
@@ -358,7 +411,21 @@ class ChatScreenState extends State<ChatScreen> {
         _connectionStatusText =
             "⚡ DIRECT WEBRTC P2P ($totalRtc ${totalRtc == 1 ? 'PEER' : 'PEERS'})";
       } else {
-        _connectionStatusText = "🌐 E2EE CLOUD RELAY";
+        final swarmTrackers = _swarmTrackerEngine?.connectedTrackerCount ?? 0;
+        final totalTrackers = _swarmTrackerEngine?.trackerUrls.length ?? 0;
+        if (_useSwarmTrackers && swarmTrackers > 0) {
+          final swarmPeers = _swarmTrackerEngine?.reportedSwarmPeerCount ?? 0;
+          _connectionStatusText = swarmPeers > 1
+              ? "🧲 SWARM TRACKER ($swarmPeers IN ROOM) - PUNCHING P2P"
+              : "🧲 SWARM TRACKER READY ($swarmTrackers/$totalTrackers)";
+        } else if (ChatLogic.enableDnsStealthMode &&
+            ChatLogic.activeEnvironment == NetworkEnvironment.dnsStealth) {
+          _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
+        } else if (_useSwarmTrackers) {
+          _connectionStatusText = "🧲 SEEKING SWARM PEERS / RELAY";
+        } else {
+          _connectionStatusText = "🌐 E2EE CLOUD RELAY";
+        }
       }
     });
   }
@@ -371,6 +438,8 @@ class ChatScreenState extends State<ChatScreen> {
       _rtcBridgedLanPeersByGateway.removeWhere((gwId, _) => !openRtc.contains(gwId));
       if (openRtc.isEmpty) {
         _rtcObservedBridgedPeerIds.clear();
+      } else {
+        _sendFeedHave();
       }
       _broadcastGatewayState();
       _refreshConnectionStatusText();
@@ -402,6 +471,8 @@ class ChatScreenState extends State<ChatScreen> {
         );
     _attachRtcListeners();
 
+    unawaited(_initSwarmTrackerEngine());
+
     _p2pSocketEngine.initSession(
       widget.roomPin,
       widget.handle,
@@ -410,19 +481,50 @@ class ChatScreenState extends State<ChatScreen> {
     _runSmartEnvironmentProbe();
   }
 
+  Future<void> _initSwarmTrackerEngine() async {
+    if (!widget.enableNetwork) return;
+    final useSwarm = await ChatLogic.loadUseSwarmTrackers();
+    final trackers = await ChatLogic.loadSwarmTrackers();
+    if (!mounted || _rtcP2pEngine == null) return;
+    _useSwarmTrackers = useSwarm;
+    if (!useSwarm) {
+      _refreshConnectionStatusText();
+      return;
+    }
+
+    final engine = SwarmTrackerEngine(
+      roomPin: widget.roomPin,
+      localClientId: _effectiveClientId,
+      myHandle: widget.handle,
+      rtcEngine: _rtcP2pEngine!,
+      trackerUrls: trackers,
+      onPeerWebRtcTimeout: (peerId) {
+        if (!mounted || _activeLanPeerIds.contains(peerId)) return;
+        if (_cloudPeerClientIds.add(peerId)) {
+          if (_isLanGateway) _broadcastGatewayState();
+          _refreshConnectionStatusText();
+        }
+      },
+    );
+    _swarmTrackerEngine = engine;
+    _swarmStatusSub = engine.onStatusChanged.listen((_) {
+      _refreshConnectionStatusText();
+    });
+    if (_isLanGateway) {
+      await engine.start();
+    }
+    _refreshConnectionStatusText();
+  }
+
   Future<void> _runSmartEnvironmentProbe() async {
     final env = await ChatLogic.probeNetworkEnvironment(widget.relayUrl);
     if (mounted) {
-      setState(() {
-        if (!_hasAnyDirectP2p) {
-          // NOTE: DNS Stealth Mode is dormant (disconnected from Auto probe).
-          if (ChatLogic.enableDnsStealthMode && env == NetworkEnvironment.dnsStealth) {
-            _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
-          } else {
-            _connectionStatusText = "🌐 E2EE CLOUD RELAY";
-          }
-        }
-      });
+      _refreshConnectionStatusText();
+      if (ChatLogic.enableDnsStealthMode && env == NetworkEnvironment.dnsStealth && !_hasAnyDirectP2p) {
+        setState(() {
+          _connectionStatusText = "🛡️ DNS STEALTH MODE (CAPTIVE PORTAL BYPASS)";
+        });
+      }
     }
   }
 
@@ -437,7 +539,8 @@ class ChatScreenState extends State<ChatScreen> {
 
     if (!widget.enableNetwork) return;
 
-    // Announce connection across both LAN/WebRTC and cloud relay for multi-way rooms.
+    // Announce connection: send direct immediately; defer cloud ntfy join unless InMemoryRelayBus is active
+    // or Swarm/LAN has not established direct P2P after 4 seconds (saves ntfy rate-limit quota).
     final joinMsgId = "join_${DateTime.now().microsecondsSinceEpoch}";
     final joinPacket = {
       "type": "text",
@@ -447,7 +550,18 @@ class ChatScreenState extends State<ChatScreen> {
       "client_id": _effectiveClientId,
     };
     _processedMeshFingerprints.add("text_$joinMsgId");
-    unawaited(_sendDirectOrCloud(joinPacket, alwaysIncludeCloud: true));
+    if (ChatLogic.testRelayBus != null) {
+      unawaited(_sendDirectOrCloud(joinPacket, alwaysIncludeCloud: true));
+    } else {
+      unawaited(_sendDirectAll(joinPacket));
+      _cloudJoinFallbackTimer?.cancel();
+      _cloudJoinFallbackTimer = Timer(const Duration(seconds: 4), () {
+        if (!mounted || !_isLanGateway) return;
+        if (!_hasAnyDirectP2p || _hasCloudOnlyPeers) {
+          unawaited(ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, joinPacket));
+        }
+      });
+    }
 
     // Listen to incoming remote peer cloud messages
     _subscription = ChatLogic.listenCloudMessages(
@@ -487,6 +601,43 @@ class ChatScreenState extends State<ChatScreen> {
 
     // Never process packets originated by this client instance (prevents LAN mesh self-echo).
     if (senderClientId.isNotEmpty && senderClientId == _effectiveClientId) {
+      return;
+    }
+
+    if (type == '_feed_have') {
+      final rawFeeds = packet['feeds'];
+      if (rawFeeds is! Map || _roomFeedLog.isEmpty) return;
+      final peerFeeds = <String, int>{};
+      rawFeeds.forEach((k, v) {
+        final seq = v is int ? v : int.tryParse('$v') ?? 0;
+        peerFeeds[k.toString()] = seq;
+      });
+      final missing = <Map<String, dynamic>>[];
+      _roomFeedLog.forEach((author, entries) {
+        final peerMax = peerFeeds[author] ?? 0;
+        final sortedSeqs = entries.keys.where((s) => s > peerMax).toList()..sort();
+        for (final seq in sortedSeqs) {
+          final pkt = entries[seq];
+          if (pkt != null) missing.add(pkt);
+        }
+      });
+      for (final item in missing) {
+        unawaited(_sendDirectAll({
+          'type': '_feed_item',
+          'client_id': _effectiveClientId,
+          'item': item,
+        }));
+      }
+      return;
+    }
+
+    if (type == '_feed_item') {
+      final item = packet['item'];
+      if (item is Map<String, dynamic>) {
+        final replayed = Map<String, dynamic>.from(item);
+        replayed['_relay_time'] = 0; // Suppress ACK flood timers on seeded feed replay.
+        await _processIncomingPacket(replayed, source: source);
+      }
       return;
     }
 
@@ -566,6 +717,10 @@ class ChatScreenState extends State<ChatScreen> {
     // If packet has already been received & processed by this node, drop it to prevent loops
     if (_processedMeshFingerprints.contains(fingerprint)) return;
     _processedMeshFingerprints.add(fingerprint);
+
+    if (type == 'text') {
+      _recordFeedPacket(packet);
+    }
 
     // Limit deduplication cache size to last 2000 packets
     if (_processedMeshFingerprints.length > 2000) {
@@ -896,6 +1051,7 @@ class ChatScreenState extends State<ChatScreen> {
     _addMessage(myMsg);
 
     _processedMeshFingerprints.add("text_$msgId");
+    final feedSeq = ++_localFeedSeq;
     final packet = {
       "type": "text",
       "msg_id": msgId,
@@ -903,7 +1059,10 @@ class ChatScreenState extends State<ChatScreen> {
       "text": text,
       "p2p_candidates": _p2pSocketEngine.getLocalCandidates(),
       "client_id": _effectiveClientId,
+      "feed_author": _effectiveClientId,
+      "feed_seq": feedSeq,
     };
+    _recordFeedPacket(packet);
 
     // Send directly via LAN/WebRTC; non-leaders delegate outside delivery to the LAN gateway leader.
     final sentDirect = await _sendDirectAll(packet);
@@ -1182,10 +1341,13 @@ class ChatScreenState extends State<ChatScreen> {
     _chunkStallTimers.clear();
     _recentSentFileChunks.clear();
     _subscription?.cancel();
+    _cloudJoinFallbackTimer?.cancel();
     _socketStatusSub?.cancel();
     _socketMsgSub?.cancel();
     _rtcStatusSub?.cancel();
     _rtcMsgSub?.cancel();
+    _swarmStatusSub?.cancel();
+    unawaited(_swarmTrackerEngine?.dispose());
     if (_ownsRtcEngine) {
       _rtcP2pEngine?.dispose();
     }
@@ -1286,7 +1448,9 @@ class ChatScreenState extends State<ChatScreen> {
             Text(
               _connectionStatusText,
               style: TextStyle(
-                color: (_connectionStatusText.contains("DIRECT") || _connectionStatusText.contains("LAN"))
+                color: (_connectionStatusText.contains("DIRECT") ||
+                        _connectionStatusText.contains("LAN") ||
+                        _connectionStatusText.contains("SWARM TRACKER"))
                     ? const Color(0xFF00FF66)
                     : const Color(0xFF4CAF50),
                 fontSize: 10,
@@ -1296,6 +1460,19 @@ class ChatScreenState extends State<ChatScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Copy Room Magnet Link',
+            icon: const Icon(Icons.link, color: Color(0xFF4DEAEA), size: 20),
+            onPressed: () {
+              final magnet = ChatLogic.buildMagnetUri(widget.roomPin);
+              Clipboard.setData(ClipboardData(text: magnet));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('🧲 Room Magnet link copied to clipboard!'),
+                ),
+              );
+            },
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 8.0),
             child: ElevatedButton(

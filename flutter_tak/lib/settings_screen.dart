@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'chat_logic.dart';
 import 'platform_io.dart';
 import 'theme_engine.dart';
@@ -25,6 +24,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _historySinceController = TextEditingController(text: ChatLogic.defaultHistorySince);
   String _pingStatus = "Click Ping to test relay";
   String _selectedPreset = ChatLogic.defaultRelayName;
+  bool _useSwarmTrackers = true;
+  bool _isScanningNodes = false;
+  final Map<String, ({bool ok, String detail})> _scanResults = {};
 
   String _selectedCityTheme = "Tokyo Midnight";
 
@@ -51,9 +53,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final activeRelay = await ChatLogic.loadActiveRelay();
     final themeCity = await ChatLogic.loadThemeCity();
     final historySince = await ChatLogic.loadHistorySince();
+    final useSwarm = await ChatLogic.loadUseSwarmTrackers();
     if (!mounted) return;
     setState(() {
       _selectedCityTheme = themeCity;
+      _useSwarmTrackers = useSwarm;
       _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
@@ -149,49 +153,102 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _toggleSwarmTrackers(bool enabled) async {
+    setState(() => _useSwarmTrackers = enabled);
+    await ChatLogic.saveUseSwarmTrackers(enabled);
+    if (!mounted) return;
+    widget.onSettingsChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          enabled
+              ? '🧲 Torrent Swarm Discovery enabled as primary WebRTC signaling'
+              : '🌐 Torrent Swarm disabled — using Cloud Relay & LAN only',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _scanAllTrackersAndRelays() async {
+    if (_isScanningNodes) return;
+    final trackers = await ChatLogic.loadSwarmTrackers();
+    final relays = <String>[
+      if (_activeRelayUrl.isNotEmpty) _activeRelayUrl,
+      'https://ntfy.sh',
+      'https://ntfy.envs.net',
+      'https://ntfy.de',
+    ].toSet().toList();
+
+    setState(() {
+      _isScanningNodes = true;
+      _scanResults.clear();
+      for (final t in trackers) {
+        _scanResults[t] = (ok: false, detail: 'Scanning...');
+      }
+      for (final r in relays) {
+        _scanResults[r] = (ok: false, detail: 'Scanning...');
+      }
+    });
+
+    final futures = <Future<void>>[];
+    for (final tracker in trackers) {
+      futures.add(() async {
+        final res = await ChatLogic.probeSwarmTracker(tracker);
+        if (!mounted) return;
+        setState(() {
+          _scanResults[tracker] = (ok: res.ok, detail: res.detail);
+        });
+      }());
+    }
+    for (final relay in relays) {
+      futures.add(() async {
+        final res = await ChatLogic.probeCloudRelay(relay);
+        if (!mounted) return;
+        setState(() {
+          _scanResults[relay] = (ok: res.ok, detail: res.detail);
+        });
+      }());
+    }
+
+    await Future.wait(futures);
+    if (!mounted) return;
+    setState(() {
+      _isScanningNodes = false;
+    });
+  }
+
   Future<void> _pingRelay() async {
     final targetUrl = _activeRelayUrl.isNotEmpty ? _activeRelayUrl : ChatLogic.defaultRelay;
     setState(() {
       _pingStatus = "Pinging $targetUrl...";
     });
+    final probe = await ChatLogic.probeCloudRelay(targetUrl);
+    if (!mounted) return;
+    if (probe.ok) {
+      setState(() {
+        _pingStatus = "🟢 SUCCESS: $targetUrl (${probe.detail})";
+      });
+      return;
+    }
     try {
       final uri = Uri.parse(targetUrl);
-      final res = await http.get(uri).timeout(const Duration(seconds: 4));
+      String host = uri.host;
+      if (host.isEmpty) {
+        host = targetUrl.replaceAll("http://", "").replaceAll("https://", "").split(":")[0].split("/")[0];
+      }
+      int port = uri.port != 0 ? uri.port : 80;
+      final reachable = await testTcpReachabilityImpl(host, port);
       if (!mounted) return;
-      if (res.statusCode >= 200 && res.statusCode < 400) {
-        setState(() {
-          _pingStatus = "🟢 SUCCESS: $targetUrl (${res.statusCode} OK)";
-        });
-      } else {
-        setState(() {
-          _pingStatus = "🟢 REACHABLE: $targetUrl (HTTP ${res.statusCode})";
-        });
-      }
+      setState(() {
+        _pingStatus = reachable
+            ? "🟡 TCP REACHABLE BUT RELAY REPORTED: ${probe.detail}"
+            : "🔴 PING FAILED ($targetUrl): ${probe.detail}";
+      });
     } catch (_) {
-      try {
-        final uri = Uri.parse(targetUrl);
-        String host = uri.host;
-        if (host.isEmpty) {
-          host = targetUrl.replaceAll("http://", "").replaceAll("https://", "").split(":")[0].split("/")[0];
-        }
-        int port = uri.port != 0 ? uri.port : 80;
-        final reachable = await testTcpReachabilityImpl(host, port);
-        if (!mounted) return;
-        if (reachable) {
-          setState(() {
-            _pingStatus = "🟢 TCP SOCKET SUCCESS: $host:$port";
-          });
-        } else {
-          setState(() {
-            _pingStatus = "🔴 PING FAILED: $targetUrl";
-          });
-        }
-      } catch (_) {
-        if (!mounted) return;
-        setState(() {
-          _pingStatus = "🔴 PING FAILED: $targetUrl";
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _pingStatus = "🔴 PING FAILED ($targetUrl): ${probe.detail}";
+      });
     }
   }
 
@@ -243,6 +300,102 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: Color(0xFF4DEAEA),
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // 0. Torrent Swarm Trackers & Live Health Scanner Card
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12.0),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF141A28),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF1E3A5F), width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '🧲 TORRENT SWARM SIGNALING (DEFAULT)',
+                                style: TextStyle(color: Color(0xFF4DEAEA), fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Uses fixed Room info_hash on wss:// trackers to open direct P2P WebRTC without ntfy limits',
+                                style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: _useSwarmTrackers,
+                          activeThumbColor: const Color(0xFF4DEAEA),
+                          onChanged: _toggleSwarmTrackers,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2196F3),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          ),
+                          onPressed: _isScanningNodes ? null : _scanAllTrackersAndRelays,
+                          icon: Icon(_isScanningNodes ? Icons.sync : Icons.radar, size: 16),
+                          label: Text(
+                            _isScanningNodes ? 'Scanning...' : 'Scan Trackers & Relays',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_scanResults.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      for (final entry in _scanResults.entries)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4.0),
+                          child: Row(
+                            children: [
+                              Icon(
+                                entry.value.detail == 'Scanning...'
+                                    ? Icons.hourglass_top
+                                    : (entry.value.ok ? Icons.check_circle : Icons.error_outline),
+                                size: 14,
+                                color: entry.value.detail == 'Scanning...'
+                                    ? const Color(0xFF4DEAEA)
+                                    : (entry.value.ok ? const Color(0xFF00FF66) : const Color(0xFFFF7043)),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  entry.key,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: Colors.white, fontSize: 11),
+                                ),
+                              ),
+                              Text(
+                                entry.value.detail,
+                                style: TextStyle(
+                                  color: entry.value.ok ? const Color(0xFF00FF66) : const Color(0xFFFFB74D),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
                 ),
               ),
               const SizedBox(height: 14),

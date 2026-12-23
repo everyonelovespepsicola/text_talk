@@ -5,12 +5,14 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'chat_logic.dart';
 
 class _RtcPeerSession {
-  final String peerClientId;
+  String peerClientId;
   RTCPeerConnection? pc;
   RTCDataChannel? dataChannel;
   bool makingOffer = false;
   bool remoteDescriptionSet = false;
+  bool suppressTrickle = false;
   bool disposed = false;
+  final Completer<void> iceComplete = Completer<void>();
   final DateTime createdAt = DateTime.now();
   final List<RTCIceCandidate> pendingRemoteIce = [];
   final List<Map<String, dynamic>> pendingOutgoingIce = [];
@@ -136,13 +138,16 @@ class RtcP2pEngine {
     }
   }
 
-  Future<_RtcPeerSession> _createSession(String peerClientId) async {
+  Future<_RtcPeerSession> _createSession(
+    String peerClientId, {
+    bool suppressTrickle = false,
+  }) async {
     final old = _sessions.remove(peerClientId);
     if (old != null) {
       await old.dispose();
     }
 
-    final session = _RtcPeerSession(peerClientId);
+    final session = _RtcPeerSession(peerClientId)..suppressTrickle = suppressTrickle;
     _sessions[peerClientId] = session;
 
     final pc = await createPeerConnection({
@@ -157,10 +162,23 @@ class RtcP2pEngine {
 
     session.pc = pc;
 
+    pc.onIceGatheringState = (RTCIceGatheringState state) {
+      if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
+          !session.iceComplete.isCompleted) {
+        session.iceComplete.complete();
+      }
+    };
+
     pc.onIceCandidate = (RTCIceCandidate candidate) {
       if (_disposed || session.disposed) return;
       final candStr = candidate.candidate;
-      if (candStr == null || candStr.isEmpty) return;
+      if (candStr == null || candStr.isEmpty) {
+        if (!session.iceComplete.isCompleted) {
+          session.iceComplete.complete();
+        }
+        return;
+      }
+      if (session.suppressTrickle) return;
       session.pendingOutgoingIce.add({
         'candidate': candStr,
         'sdpMid': candidate.sdpMid,
@@ -178,7 +196,7 @@ class RtcP2pEngine {
       if (_disposed || session.disposed) return;
       if (state == RTCIceConnectionState.RTCIceConnectionStateFailed ||
           state == RTCIceConnectionState.RTCIceConnectionStateClosed) {
-        _closeSession(peerClientId);
+        _closeSession(session.peerClientId);
       }
     };
 
@@ -186,11 +204,145 @@ class RtcP2pEngine {
       if (_disposed || session.disposed) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
-        _closeSession(peerClientId);
+        _closeSession(session.peerClientId);
       }
     };
 
     return session;
+  }
+
+  /// Creates a non-trickle WebRTC offer (with STUN/host ICE candidates baked into SDP) for WebTorrent trackers.
+  Future<Map<String, String>?> createSwarmOffer(String offerId) async {
+    if (_disposed) return null;
+    final key = 'pending:$offerId';
+    try {
+      // Prune stale unanswered swarm offers older than 90 seconds to prevent handle buildup.
+      final now = DateTime.now();
+      final staleKeys = _sessions.entries
+          .where((e) => e.key.startsWith('pending:') && now.difference(e.value.createdAt).inSeconds > 90)
+          .map((e) => e.key)
+          .toList();
+      for (final stale in staleKeys) {
+        final dropped = _sessions.remove(stale);
+        if (dropped != null) {
+          unawaited(dropped.dispose());
+        }
+      }
+
+      final session = await _createSession(key, suppressTrickle: true);
+      if (_disposed || session.disposed || session.pc == null) return null;
+
+      session.makingOffer = true;
+      final channel = await session.pc!.createDataChannel(
+        'texttalk-p2p',
+        RTCDataChannelInit()..ordered = true,
+      );
+      _attachDataChannel(session, channel);
+
+      final offer = await session.pc!.createOffer();
+      await session.pc!.setLocalDescription(offer);
+      session.makingOffer = false;
+
+      if (!session.iceComplete.isCompleted) {
+        await session.iceComplete.future.timeout(
+          const Duration(milliseconds: 900),
+          onTimeout: () {},
+        );
+      }
+      if (_disposed || session.disposed || session.pc == null) return null;
+      final gathered = await session.pc!.getLocalDescription();
+      final sdp = gathered?.sdp ?? offer.sdp;
+      if (sdp == null || sdp.isEmpty) {
+        await _closeSession(key);
+        return null;
+      }
+      return {'offer_id': offerId, 'sdp': sdp};
+    } catch (_) {
+      await _closeSession(key);
+      return null;
+    }
+  }
+
+  /// Accepts a non-trickle WebTorrent swarm offer from `peerClientId` and returns an ICE-complete Answer SDP.
+  Future<String?> acceptSwarmOffer({
+    required String peerClientId,
+    required String sdp,
+  }) async {
+    if (_disposed || peerClientId.trim().isEmpty || peerClientId == localClientId) {
+      return null;
+    }
+    final cleanPeer = peerClientId.trim();
+    final existing = _sessions[cleanPeer];
+    if (existing != null && !existing.disposed && existing.isChannelOpen) {
+      return null;
+    }
+    // Avoid overwriting a fresh in-flight handshake started in the last 4 seconds.
+    if (existing != null &&
+        !existing.disposed &&
+        DateTime.now().difference(existing.createdAt).inSeconds < 4) {
+      return null;
+    }
+
+    try {
+      final session = await _createSession(cleanPeer, suppressTrickle: true);
+      if (_disposed || session.disposed || session.pc == null) return null;
+
+      await session.pc!.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+      session.remoteDescriptionSet = true;
+
+      final answer = await session.pc!.createAnswer();
+      await session.pc!.setLocalDescription(answer);
+
+      if (!session.iceComplete.isCompleted) {
+        await session.iceComplete.future.timeout(
+          const Duration(milliseconds: 900),
+          onTimeout: () {},
+        );
+      }
+      if (_disposed || session.disposed || session.pc == null) return null;
+      final gathered = await session.pc!.getLocalDescription();
+      return gathered?.sdp ?? answer.sdp;
+    } catch (_) {
+      await _closeSession(cleanPeer);
+      return null;
+    }
+  }
+
+  /// Completes a previously created pre-offer when a remote peer replies with an Answer SDP over tracker.
+  Future<bool> completeSwarmOffer({
+    required String offerId,
+    required String peerClientId,
+    required String sdp,
+  }) async {
+    if (_disposed || peerClientId.trim().isEmpty || peerClientId == localClientId) {
+      return false;
+    }
+    final key = 'pending:$offerId';
+    final pending = _sessions.remove(key);
+    if (pending == null || pending.disposed || pending.pc == null) {
+      return false;
+    }
+
+    final cleanPeer = peerClientId.trim();
+    final existing = _sessions[cleanPeer];
+    if (existing != null && !existing.disposed && existing.isChannelOpen) {
+      await pending.dispose();
+      return true;
+    }
+    if (existing != null) {
+      await existing.dispose();
+    }
+
+    pending.peerClientId = cleanPeer;
+    _sessions[cleanPeer] = pending;
+    try {
+      await pending.pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+      pending.remoteDescriptionSet = true;
+      return true;
+    } catch (_) {
+      await _closeSession(cleanPeer);
+      return false;
+    }
   }
 
   void _attachDataChannel(_RtcPeerSession session, RTCDataChannel channel) {

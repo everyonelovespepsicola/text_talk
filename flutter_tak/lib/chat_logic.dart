@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'platform_io.dart';
+import 'swarm_ws.dart';
 
 enum NetworkEnvironment {
   cloudHttp,
@@ -122,10 +123,16 @@ class ChatLogic {
   static const String keyActivePublicKey = "active_public_key";
   static const String keyRelayMigratedV2 = "relay_migrated_v2";
   static const String keyHistorySince = "cloud_history_since";
+  static const String keyUseSwarmTrackers = "use_swarm_trackers";
+  static const String keyCustomSwarmTrackers = "custom_swarm_trackers";
   static const String defaultRelay = "https://ntfy.sh";
   static const String defaultRelayName = "Public Relay (ntfy.sh)";
   static const String defaultPublicKey = "";
   static const String defaultHistorySince = "all";
+  static const List<String> defaultSwarmTrackers = [
+    "wss://tracker.openwebtorrent.com",
+    "wss://tracker.webtorrent.dev",
+  ];
   static const int _maxSeenIds = 500;
 
   static NetworkEnvironment activeEnvironment = NetworkEnvironment.cloudHttp;
@@ -374,6 +381,48 @@ class ChatLogic {
     await prefs.setString(keyHistorySince, normalizeHistorySince(value));
   }
 
+  static Future<bool> loadUseSwarmTrackers() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(keyUseSwarmTrackers) ?? true;
+  }
+
+  static Future<void> saveUseSwarmTrackers(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(keyUseSwarmTrackers, enabled);
+  }
+
+  static Future<List<String>> loadSwarmTrackers() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(keyCustomSwarmTrackers);
+    if (saved == null || saved.isEmpty) {
+      return List<String>.from(defaultSwarmTrackers);
+    }
+    final normalized = <String>[];
+    for (final raw in saved) {
+      final clean = raw.trim().replaceAll(RegExp(r'/+$'), '');
+      if (clean.startsWith('wss://') || clean.startsWith('ws://')) {
+        if (!normalized.contains(clean)) normalized.add(clean);
+      }
+    }
+    return normalized.isNotEmpty ? normalized : List<String>.from(defaultSwarmTrackers);
+  }
+
+  static Future<void> saveSwarmTrackers(List<String> trackers) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = <String>[];
+    for (final raw in trackers) {
+      final trimmed = raw.trim().replaceAll(RegExp(r'/+$'), '');
+      if ((trimmed.startsWith('wss://') || trimmed.startsWith('ws://')) &&
+          !clean.contains(trimmed)) {
+        clean.add(trimmed);
+      }
+    }
+    await prefs.setStringList(
+      keyCustomSwarmTrackers,
+      clean.isNotEmpty ? clean : defaultSwarmTrackers,
+    );
+  }
+
   static Future<SecretKey> _deriveRoomKey(String pin) async {
     final cleanPin = pin.trim();
     final cached = _derivedKeyCache[cleanPin];
@@ -536,6 +585,168 @@ class ChatLogic {
     final cleanPin = pin.trim();
     final fullHash = sha256.convert(utf8.encode("text_talk_$cleanPin")).toString();
     return fullHash.substring(0, 16);
+  }
+
+  /// Derives a fixed 40-char SHA-1 info_hash hex string for the room's BitTorrent/WebTorrent swarm.
+  static String getSwarmInfoHashHex(String pin) {
+    final cleanPin = pin.trim();
+    return sha1.convert(utf8.encode("texttalk_swarm_v1:$cleanPin")).toString();
+  }
+
+  /// Derives an exact 20-char pure-ASCII Base32 info_hash safe for all WebTorrent JSON trackers.
+  static String getSwarmInfoHash20(String pin) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    final digest = sha1.convert(utf8.encode("texttalk_swarm_v1:${pin.trim()}")).bytes;
+    final out = StringBuffer();
+    int buffer = 0;
+    int bitsLeft = 0;
+    for (final b in digest) {
+      buffer = (buffer << 8) | (b & 0xFF);
+      bitsLeft += 8;
+      while (bitsLeft >= 5) {
+        out.write(alphabet[(buffer >> (bitsLeft - 5)) & 0x1F]);
+        bitsLeft -= 5;
+        if (out.length == 20) return out.toString();
+      }
+    }
+    while (out.length < 20) {
+      out.write('A');
+    }
+    return out.toString();
+  }
+
+  /// Builds a shareable Magnet URI anchored to the fixed Room Name + Secret PIN swarm.
+  static String buildMagnetUri(
+    String roomKey, {
+    List<String>? trackers,
+    bool includeRoomSecret = true,
+  }) {
+    final cleanKey = roomKey.trim();
+    final parts = splitRoomKey(cleanKey);
+    final hashHex = getSwarmInfoHashHex(cleanKey);
+    final displayName = parts.roomName.isNotEmpty ? parts.roomName : 'texttalk-room';
+    final trList = (trackers != null && trackers.isNotEmpty)
+        ? trackers
+        : defaultSwarmTrackers;
+    final params = <String>[
+      'xt=urn:btih:$hashHex',
+      'dn=${Uri.encodeQueryComponent(displayName)}',
+      if (includeRoomSecret && cleanKey.isNotEmpty)
+        'x.tt=${Uri.encodeQueryComponent(cleanKey)}',
+      for (final tr in trList) 'tr=${Uri.encodeQueryComponent(tr)}',
+    ];
+    return 'magnet:?${params.join('&')}';
+  }
+
+  /// Parses a TextTalk Magnet URI (`magnet:?xt=...&x.tt=...&tr=...`). Returns null if not a magnet URI.
+  static ({String roomKey, String roomName, String pin, List<String> trackers})?
+      parseMagnetUri(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.toLowerCase().startsWith('magnet:?')) return null;
+    try {
+      final query = trimmed.substring('magnet:?'.length);
+      final params = Uri.splitQueryString(query);
+      final multi = Uri(query: query).queryParametersAll;
+      final secretKey = (params['x.tt'] ?? '').trim();
+      final dn = (params['dn'] ?? '').trim();
+      final xt = (params['xt'] ?? '').trim();
+      final trackers = (multi['tr'] ?? const <String>[])
+          .map((e) => e.trim())
+          .where((e) => e.startsWith('wss://') || e.startsWith('ws://'))
+          .toList();
+      if (secretKey.isNotEmpty) {
+        final parts = splitRoomKey(secretKey);
+        return (
+          roomKey: secretKey,
+          roomName: parts.roomName.isNotEmpty ? parts.roomName : dn,
+          pin: parts.pin,
+          trackers: trackers,
+        );
+      }
+      if (xt.toLowerCase().startsWith('urn:btih:')) {
+        final hash = xt.substring('urn:btih:'.length).trim();
+        return (
+          roomKey: dn.isNotEmpty ? composeRoomKey(dn, hash) : hash,
+          roomName: dn,
+          pin: hash,
+          trackers: trackers,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Probes a WebTorrent `wss://` tracker with an actual announce handshake and returns latency + health.
+  static Future<({String url, bool ok, int latencyMs, String detail})> probeSwarmTracker(
+    String trackerUrl,
+  ) async {
+    final clean = trackerUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final sw = Stopwatch()..start();
+    SwarmWebSocket? ws;
+    try {
+      ws = await SwarmWebSocket.connect(clean, timeout: const Duration(seconds: 5));
+      final completer = Completer<String>();
+      late final StreamSubscription<String> sub;
+      sub = ws.messages.listen((msg) {
+        if (!completer.isCompleted) completer.complete(msg);
+      });
+      final probeReq = jsonEncode({
+        'action': 'announce',
+        'info_hash': 'TTPROBE0000000000001',
+        'peer_id': '-TT0100-PROBE0000001',
+        'uploaded': 0,
+        'downloaded': 0,
+        'left': 1,
+        'event': 'started',
+        'numwant': 0,
+      });
+      ws.sendText(probeReq);
+      final reply = await completer.future.timeout(const Duration(seconds: 4));
+      await sub.cancel();
+      sw.stop();
+      final decoded = jsonDecode(reply);
+      if (decoded is Map<String, dynamic> && decoded['failure reason'] == null) {
+        return (
+          url: clean,
+          ok: true,
+          latencyMs: sw.elapsedMilliseconds,
+          detail: 'OK (${sw.elapsedMilliseconds}ms)',
+        );
+      }
+      final reason = decoded is Map ? (decoded['failure reason'] ?? 'Invalid response') : 'Invalid response';
+      return (url: clean, ok: false, latencyMs: sw.elapsedMilliseconds, detail: '$reason');
+    } catch (e) {
+      sw.stop();
+      return (url: clean, ok: false, latencyMs: sw.elapsedMilliseconds, detail: '${e.runtimeType}');
+    } finally {
+      await ws?.close();
+    }
+  }
+
+  /// Probes an HTTP ntfy relay poll endpoint so full-topic (`42904`) and `503`/SSL issues are caught accurately.
+  static Future<({String url, bool ok, int latencyMs, String detail})> probeCloudRelay(
+    String relayUrl,
+  ) async {
+    final clean = relayUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final sw = Stopwatch()..start();
+    try {
+      final uri = Uri.parse('$clean/tt_health_probe_9911/json?poll=1&since=5s');
+      final res = await http.get(uri).timeout(const Duration(seconds: 5));
+      sw.stop();
+      if (res.statusCode == 200) {
+        return (url: clean, ok: true, latencyMs: sw.elapsedMilliseconds, detail: '200 OK (${sw.elapsedMilliseconds}ms)');
+      }
+      if (res.statusCode == 429) {
+        final msg = _isTopicLimitFull429(res.body)
+            ? '42904 Topic Limit Full'
+            : '429 Rate Limited';
+        return (url: clean, ok: false, latencyMs: sw.elapsedMilliseconds, detail: msg);
+      }
+      return (url: clean, ok: false, latencyMs: sw.elapsedMilliseconds, detail: 'HTTP ${res.statusCode}');
+    } catch (e) {
+      sw.stop();
+      return (url: clean, ok: false, latencyMs: sw.elapsedMilliseconds, detail: '${e.runtimeType}');
+    }
   }
 
   /// Strips path traversal and unsafe characters from incoming file names.

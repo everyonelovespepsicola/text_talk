@@ -13,6 +13,8 @@ import 'package:text_talk_flutter/connection_screen.dart';
 import 'package:text_talk_flutter/p2p_socket_engine.dart';
 import 'package:text_talk_flutter/rtc_p2p_engine.dart';
 import 'package:text_talk_flutter/settings_screen.dart';
+import 'package:text_talk_flutter/swarm_tracker_engine.dart';
+import 'package:text_talk_flutter/swarm_ws.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
 void main() {
@@ -568,7 +570,7 @@ void main() {
     await tester.pump();
 
     expect(followerState.debugIsLanGateway, isTrue);
-    expect(find.textContaining('E2EE CLOUD RELAY'), findsWidgets);
+    expect(find.textContaining('SEEKING SWARM PEERS / RELAY'), findsWidgets);
     followerEngine.dispose();
   });
 
@@ -668,7 +670,7 @@ void main() {
     await tester.pump();
 
     expect(followerState.debugConnectionStatusText, '⚡ VIA LAN GATEWAY (1 PEER)');
-    expect(phone4gState.debugConnectionStatusText, '🌐 E2EE CLOUD RELAY');
+    expect(phone4gState.debugConnectionStatusText, '🧲 SEEKING SWARM PEERS / RELAY');
 
     leaderEngine.dispose();
     followerEngine.dispose();
@@ -744,6 +746,160 @@ void main() {
     expect(custom['url'], 'https://my-ntfy.example.com');
     expect(custom['name'], 'Custom Private');
   });
+
+  test('Swarm info_hash and Magnet URI round-trip isolates rooms cleanly', () {
+    final hash1 = ChatLogic.getSwarmInfoHash20('familyline:121231');
+    final hash2 = ChatLogic.getSwarmInfoHash20('familyline:999999');
+    final hash3 = ChatLogic.getSwarmInfoHash20('workline:121231');
+
+    expect(hash1.length, 20);
+    expect(RegExp(r'^[A-Z2-7]{20}$').hasMatch(hash1), isTrue);
+    expect(hash1, isNot(hash2));
+    expect(hash1, isNot(hash3));
+
+    final magnet = ChatLogic.buildMagnetUri(
+      'familyline:121231',
+      trackers: ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'],
+    );
+    expect(magnet.startsWith('magnet:?xt=urn:btih:'), isTrue);
+
+    final parsed = ChatLogic.parseMagnetUri(magnet);
+    expect(parsed, isNotNull);
+    expect(parsed!.roomKey, 'familyline:121231');
+    expect(parsed.roomName, 'familyline');
+    expect(parsed.pin, '121231');
+    expect(parsed.trackers, containsAll(['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev']));
+  });
+
+  test('SwarmTrackerEngine exchanges E2EE offers/answers via WebTorrent tracker protocol', () async {
+    final hub = _FakeTrackerHub();
+    final rtcA = _FakeRtcP2pEngine(localClientId: 'client_a_111111', myHandle: 'Alice');
+    final rtcB = _FakeRtcP2pEngine(localClientId: 'client_b_222222', myHandle: 'Bob');
+    rtcA.peerMirror = rtcB;
+    rtcB.peerMirror = rtcA;
+
+    final swarmA = SwarmTrackerEngine(
+      roomPin: 'familyline:121231',
+      localClientId: 'client_a_111111',
+      myHandle: 'Alice',
+      rtcEngine: rtcA,
+      trackerUrls: ['wss://mock.tracker.test'],
+      socketConnector: hub.connect,
+    );
+    final swarmB = SwarmTrackerEngine(
+      roomPin: 'familyline:121231',
+      localClientId: 'client_b_222222',
+      myHandle: 'Bob',
+      rtcEngine: rtcB,
+      trackerUrls: ['wss://mock.tracker.test'],
+      socketConnector: hub.connect,
+    );
+
+    await swarmA.start();
+    await Future.delayed(const Duration(milliseconds: 50));
+    await swarmB.start();
+    await Future.delayed(const Duration(milliseconds: 80));
+
+    expect(rtcA.isConnected, isTrue);
+    expect(rtcB.isConnected, isTrue);
+    expect(rtcA.openPeerIds, contains('client_b_222222'));
+    expect(rtcB.openPeerIds, contains('client_a_111111'));
+
+    await swarmA.dispose();
+    await swarmB.dispose();
+    await rtcA.dispose();
+    await rtcB.dispose();
+  });
+
+  testWidgets('ChatScreen per-peer feed sync seeds missing P2P messages without duplicates', (WidgetTester tester) async {
+    final rtcA = _FakeRtcP2pEngine(localClientId: 'peer_alice', myHandle: 'Alice');
+    final rtcB = _FakeRtcP2pEngine(localClientId: 'peer_bob', myHandle: 'Bob');
+    rtcA.peerMirror = rtcB;
+    rtcB.peerMirror = rtcA;
+    rtcA.setFakeOpenPeers({'peer_bob'});
+    rtcB.setFakeOpenPeers({'peer_alice'});
+
+    final keyA = GlobalKey<ChatScreenState>();
+    final keyB = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            Expanded(
+              child: ChatScreen(
+                key: keyA,
+                handle: 'Alice',
+                roomPin: 'familyline:121231',
+                onExit: () {},
+                enableNetwork: false,
+                rtcEngineOverride: rtcA,
+                localClientIdOverride: 'peer_alice',
+              ),
+            ),
+            Expanded(
+              child: ChatScreen(
+                key: keyB,
+                handle: 'Bob',
+                roomPin: 'familyline:121231',
+                onExit: () {},
+                enableNetwork: false,
+                rtcEngineOverride: rtcB,
+                localClientIdOverride: 'peer_bob',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Alice receives message #1 & #2 in her feed log while Bob didn't have #1 yet.
+    await keyA.currentState!.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'msg_missed_1',
+      'sender': 'Carol',
+      'text': 'Missed offline message',
+      'client_id': 'peer_carol',
+      'feed_author': 'peer_carol',
+      'feed_seq': 1,
+      '_relay_time': 0,
+    }, source: 'rtc');
+    await tester.pump();
+
+    expect(keyA.currentState!.debugMessages.any((m) => m.text == 'Missed offline message'), isTrue);
+    expect(keyB.currentState!.debugMessages.any((m) => m.text == 'Missed offline message'), isFalse);
+
+    // Bob sends _feed_have (does not have peer_carol seq 1) -> Alice seeds _feed_item directly!
+    await rtcB.sendPacket({
+      'type': '_feed_have',
+      'client_id': 'peer_bob',
+      'feeds': {'peer_carol': 0},
+    });
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(
+      keyB.currentState!.debugMessages.where((m) => m.text == 'Missed offline message').length,
+      1,
+    );
+    // Zero ACK fallback timers started for seeded replay items.
+    expect(keyB.currentState!.debugPendingAckAckCount, 0);
+
+    await rtcA.dispose();
+    await rtcB.dispose();
+  });
+
+  testWidgets('SettingsScreen displays Torrent Swarm toggle and live scanner button', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: SettingsScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('TORRENT SWARM SIGNALING'), findsOneWidget);
+    expect(find.text('Scan Trackers & Relays'), findsOneWidget);
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {
@@ -751,6 +907,7 @@ class _FakeRtcP2pEngine extends RtcP2pEngine {
   Set<String> _fakeOpenPeers = {};
   final StreamController<String> _fakeStatusCtrl = StreamController<String>.broadcast();
   final StreamController<Map<String, dynamic>> _fakeMsgCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final Set<String> _pendingOffers = {};
 
   _FakeRtcP2pEngine({required super.localClientId, required super.myHandle})
       : super(sendSignal: (_) async => true);
@@ -776,6 +933,30 @@ class _FakeRtcP2pEngine extends RtcP2pEngine {
   }
 
   @override
+  Future<Map<String, String>?> createSwarmOffer(String offerId) async {
+    _pendingOffers.add(offerId);
+    return {'offer_id': offerId, 'sdp': 'v=0\r\na=fake-offer:$localClientId:$offerId\r\n'};
+  }
+
+  @override
+  Future<String?> acceptSwarmOffer({required String peerClientId, required String sdp}) async {
+    if (_fakeOpenPeers.contains(peerClientId)) return null;
+    setFakeOpenPeers({..._fakeOpenPeers, peerClientId});
+    return 'v=0\r\na=fake-answer:$localClientId:$peerClientId\r\n';
+  }
+
+  @override
+  Future<bool> completeSwarmOffer({
+    required String offerId,
+    required String peerClientId,
+    required String sdp,
+  }) async {
+    if (!_pendingOffers.remove(offerId)) return false;
+    setFakeOpenPeers({..._fakeOpenPeers, peerClientId});
+    return true;
+  }
+
+  @override
   Future<bool> sendPacket(Map<String, dynamic> packetDict) async {
     if (!isConnected) return false;
     peerMirror?._fakeMsgCtrl.add(Map<String, dynamic>.from(packetDict));
@@ -787,5 +968,92 @@ class _FakeRtcP2pEngine extends RtcP2pEngine {
     await _fakeStatusCtrl.close();
     await _fakeMsgCtrl.close();
     await super.dispose();
+  }
+}
+
+class _FakeSwarmWs implements SwarmWebSocket {
+  final _FakeTrackerHub hub;
+  final StreamController<String> _incoming = StreamController<String>.broadcast();
+  String? peerId;
+  String? infoHash;
+
+  _FakeSwarmWs(this.hub);
+
+  @override
+  Stream<String> get messages => _incoming.stream;
+
+  @override
+  void sendText(String text) {
+    hub.handleClientFrame(this, text);
+  }
+
+  void pushServerText(String text) {
+    if (!_incoming.isClosed) {
+      _incoming.add(text);
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    hub.clients.remove(this);
+    if (!_incoming.isClosed) await _incoming.close();
+  }
+}
+
+class _FakeTrackerHub {
+  final List<_FakeSwarmWs> clients = [];
+
+  Future<SwarmWebSocket> connect(String url) async {
+    final ws = _FakeSwarmWs(this);
+    clients.add(ws);
+    return ws;
+  }
+
+  void handleClientFrame(_FakeSwarmWs sender, String raw) {
+    final msg = jsonDecode(raw) as Map<String, dynamic>;
+    final hash = (msg['info_hash'] ?? '').toString();
+    final peerId = (msg['peer_id'] ?? '').toString();
+    sender.infoHash = hash;
+    sender.peerId = peerId;
+
+    final peersInRoom = clients.where((c) => c.infoHash == hash).toList();
+    sender.pushServerText(jsonEncode({
+      'action': 'announce',
+      'info_hash': hash,
+      'complete': 0,
+      'incomplete': peersInRoom.length,
+      'interval': 120,
+    }));
+
+    final offers = msg['offers'];
+    if (offers is List && offers.isNotEmpty) {
+      final others = peersInRoom.where((c) => c != sender && c.peerId != null).toList();
+      for (int i = 0; i < others.length && i < offers.length; i++) {
+        final offerEntry = offers[i] as Map<String, dynamic>;
+        others[i].pushServerText(jsonEncode({
+          'action': 'announce',
+          'info_hash': hash,
+          'peer_id': peerId,
+          'offer_id': offerEntry['offer_id'],
+          'offer': offerEntry['offer'],
+        }));
+      }
+    }
+
+    final toPeerId = msg['to_peer_id'];
+    final answer = msg['answer'];
+    if (toPeerId is String && answer != null) {
+      for (final c in peersInRoom) {
+        if (c.peerId == toPeerId) {
+          c.pushServerText(jsonEncode({
+            'action': 'announce',
+            'info_hash': hash,
+            'peer_id': peerId,
+            'offer_id': msg['offer_id'],
+            'answer': answer,
+          }));
+        }
+      }
+    }
   }
 }
