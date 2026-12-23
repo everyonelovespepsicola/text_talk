@@ -1595,14 +1595,17 @@ class ChatScreenState extends State<ChatScreen> {
                               ),
                             ),
                             const SizedBox(height: 2),
-                            Text(
-                              msg.text,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 14,
-                                fontFamilyFallback: ThemeEngine.emojiFontFallback,
-                              ),
-                            ),
+                            EmojiSuitePicker.hasEmoji(msg.text)
+                                ? Text.rich(
+                                    EmojiSuitePicker.buildMixedTextSpan(
+                                      msg.text,
+                                      const TextStyle(color: Colors.white, fontSize: 14),
+                                    ),
+                                  )
+                                : Text(
+                                    msg.text,
+                                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                                  ),
                             if (linkedTorrent != null) ...[
                               const SizedBox(height: 4),
                               ListenableBuilder(
@@ -1733,7 +1736,6 @@ class ChatScreenState extends State<ChatScreen> {
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 14,
-                        fontFamilyFallback: ThemeEngine.emojiFontFallback,
                       ),
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendText(),

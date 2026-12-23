@@ -18,6 +18,42 @@ class EmojiSuitePicker extends StatefulWidget {
   final void Function(String emoji) onEmojiSelected;
   final VoidCallback? onBackspace;
 
+  static final RegExp _emojiRunRegex = RegExp(
+    r'(?:[#*0-9]\uFE0F?\u20E3'
+    r'|[\u{1F1E6}-\u{1F1FF}]{2}'
+    r'|(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{203C}\u{2049}\u{2122}\u{2139}\u{2194}-\u{21AA}\u{24C2}\u{25AA}-\u{25FE}\u{2934}-\u{2935}\u{3030}\u{303D}\u{3297}\u{3299}][\uFE0E\uFE0F]?)'
+    r'(?:\u200D(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{200D}\uFE0E\uFE0F\u{E0020}-\u{E007F}]+))*)+',
+    unicode: true,
+  );
+
+  static bool hasEmoji(String text) => _emojiRunRegex.hasMatch(text);
+
+  /// Splits [text] so standard letters, digits, and punctuation keep [baseStyle]
+  /// untouched while only emoji runs use Google's bundled NotoColorEmoji font.
+  static TextSpan buildMixedTextSpan(String text, TextStyle baseStyle) {
+    final matches = _emojiRunRegex.allMatches(text).toList();
+    if (matches.isEmpty) {
+      return TextSpan(text: text, style: baseStyle);
+    }
+    final emojiStyle = baseStyle.copyWith(
+      fontFamily: 'NotoColorEmoji',
+      fontFamilyFallback: ThemeEngine.emojiFontFallback,
+    );
+    final spans = <InlineSpan>[];
+    int cursor = 0;
+    for (final m in matches) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, m.start), style: baseStyle));
+      }
+      spans.add(TextSpan(text: m.group(0), style: emojiStyle));
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+    }
+    return TextSpan(children: spans, style: baseStyle);
+  }
+
   const EmojiSuitePicker({
     super.key,
     required this.onEmojiSelected,
@@ -170,6 +206,7 @@ class _EmojiSuitePickerState extends State<EmojiSuitePicker> {
                                 cat.icon,
                                 style: const TextStyle(
                                   fontSize: 15,
+                                  fontFamily: 'NotoColorEmoji',
                                   fontFamilyFallback: ThemeEngine.emojiFontFallback,
                                 ),
                               ),
@@ -217,6 +254,7 @@ class _EmojiSuitePickerState extends State<EmojiSuitePicker> {
                       emoji,
                       style: const TextStyle(
                         fontSize: 22,
+                        fontFamily: 'NotoColorEmoji',
                         fontFamilyFallback: ThemeEngine.emojiFontFallback,
                       ),
                     ),

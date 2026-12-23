@@ -11,6 +11,7 @@ import 'package:text_talk_flutter/main.dart';
 import 'package:text_talk_flutter/chat_logic.dart';
 import 'package:text_talk_flutter/chat_screen.dart';
 import 'package:text_talk_flutter/connection_screen.dart';
+import 'package:text_talk_flutter/emoji_suite.dart';
 import 'package:text_talk_flutter/p2p_socket_engine.dart';
 import 'package:text_talk_flutter/room_torrent_manager.dart';
 import 'package:text_talk_flutter/rtc_p2p_engine.dart';
@@ -168,7 +169,7 @@ void main() {
       'chunk_data': p0,
     });
     await tester.pump();
-    expect(find.textContaining('[Chunk 1/3]'), findsOneWidget);
+    expect(find.textContaining('[Chunk 1/3]', findRichText: true), findsOneWidget);
 
     await state.debugProcessIncomingPacket({
       'type': 'file_chunk',
@@ -180,7 +181,7 @@ void main() {
       'chunk_data': p1,
     });
     await tester.pump();
-    expect(find.textContaining('[Chunk 2/3]'), findsOneWidget);
+    expect(find.textContaining('[Chunk 2/3]', findRichText: true), findsOneWidget);
 
     await tester.runAsync(() async {
       await state.debugProcessIncomingPacket({
@@ -194,8 +195,8 @@ void main() {
       });
     });
     await tester.pump();
-    expect(find.textContaining('photo.jpg'), findsOneWidget);
-    expect(find.textContaining('[Chunk 2/3]'), findsNothing);
+    expect(find.textContaining('photo.jpg', findRichText: true), findsOneWidget);
+    expect(find.textContaining('[Chunk 2/3]', findRichText: true), findsNothing);
 
     // Verify file message with filePath displays tap-to-open hint.
     await tester.runAsync(() async {
@@ -310,8 +311,8 @@ void main() {
     await tester.pump();
 
     expect(ok, isTrue);
-    expect(find.textContaining('bundle.zip'), findsOneWidget);
-    expect(find.textContaining('[Chunk'), findsNothing);
+    expect(find.textContaining('bundle.zip', findRichText: true), findsOneWidget);
+    expect(find.textContaining('[Chunk', findRichText: true), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -412,7 +413,7 @@ void main() {
     await tester.pump();
 
     expect(state.debugPendingAckAckCount, 0);
-    expect(find.text('👋 Joined the chat room!'), findsOneWidget);
+    expect(find.text('👋 Joined the chat room!', findRichText: true), findsOneWidget);
   });
 
   test('ChatLogic.normalizeHistorySince parses all, h, m, s and defaults to all', () {
@@ -1375,7 +1376,7 @@ void main() {
     }, source: 'lan');
     await tester.pump();
 
-    expect(find.text('👋 Joined the chat room!'), findsOneWidget);
+    expect(find.text('👋 Joined the chat room!', findRichText: true), findsOneWidget);
     expect(find.text(ChatLogic.formatMessageTimestamp(yesterdayTs)), findsOneWidget);
 
     await manager.clearSession();
@@ -1517,9 +1518,18 @@ void main() {
     peerManager.dispose();
   });
 
-  testWidgets('ThemeEngine enables NotoColorEmoji fallback and ChatScreen Emoji Suite inserts & deletes emojis', (WidgetTester tester) async {
+  testWidgets('App keeps default font for standard text and scopes NotoColorEmoji strictly to emojis', (WidgetTester tester) async {
     final theme = ThemeEngine.buildTheme(ThemeEngine.themes.first);
-    expect(theme.textTheme.bodyMedium?.fontFamilyFallback, contains('NotoColorEmoji'));
+    expect(theme.textTheme.bodyMedium?.fontFamilyFallback, isNot(contains('NotoColorEmoji')));
+
+    const baseStyle = TextStyle(color: Colors.white, fontSize: 14);
+    final mixedSpan = EmojiSuitePicker.buildMixedTextSpan('Hi 123 🔥', baseStyle);
+    final children = mixedSpan.children!.cast<TextSpan>();
+    expect(children.length, 2);
+    expect(children[0].text, 'Hi 123 ');
+    expect(children[0].style?.fontFamily, isNull);
+    expect(children[1].text, '🔥');
+    expect(children[1].style?.fontFamily, 'NotoColorEmoji');
 
     final manager = RoomTorrentManager(candidateRootsOverride: const []);
     await tester.pumpWidget(
