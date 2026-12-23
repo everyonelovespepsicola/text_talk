@@ -25,11 +25,15 @@ void main() {
   testWidgets('TextTalk app smoke test', (WidgetTester tester) async {
     await tester.pumpWidget(const TextTalkApp());
     await tester.pump();
-    expect(find.byType(SvgPicture), findsWidgets);
+    expect(find.byType(Image), findsOneWidget);
     expect(find.text('[CONNECT]'), findsOneWidget);
     expect(find.text('[CHAT]'), findsOneWidget);
     expect(find.text('[TORRENTS]'), findsOneWidget);
     expect(find.text('[SETTINGS]'), findsOneWidget);
+
+    await tester.tap(find.text('[CHAT]'));
+    await tester.pump();
+    expect(find.byType(SvgPicture), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

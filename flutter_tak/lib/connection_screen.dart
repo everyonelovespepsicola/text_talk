@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'chat_logic.dart';
 import 'theme_engine.dart';
 
@@ -41,10 +40,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   }
 
   Future<void> refreshSavedData() async {
-    final savedConfig = await ChatLogic.loadUserConfig();
-    final activeRelay = await ChatLogic.loadActiveRelay();
-    final peers = await ChatLogic.loadRecentPeers();
-    final useSwarm = await ChatLogic.loadUseSwarmTrackers();
+    final configFuture = ChatLogic.loadUserConfig();
+    final relayFuture = ChatLogic.loadActiveRelay();
+    final peersFuture = ChatLogic.loadRecentPeers();
+    final swarmFuture = ChatLogic.loadUseSwarmTrackers();
+
+    final savedConfig = await configFuture;
+    final activeRelay = await relayFuture;
+    final peers = await peersFuture;
+    final useSwarm = await swarmFuture;
 
     if (savedConfig['user_name'] != null && savedConfig['user_name']!.isNotEmpty) {
       if (_handleController.text.isEmpty) {
@@ -182,10 +186,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  SvgPicture.asset(
-                    'assets/logo.SVG',
+                  Image.asset(
+                    'assets/logo.png',
                     width: 38,
                     height: 38,
+                    filterQuality: FilterQuality.medium,
                   ),
                   const SizedBox(width: 10),
                   Text(

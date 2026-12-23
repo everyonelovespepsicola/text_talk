@@ -129,27 +129,38 @@ if (-not (Test-Path "$SCRIPT_DIR\android")) {
 Write-Host "[4/5] Resolving Dart Package Dependencies..." -ForegroundColor Yellow
 flutter pub get
 
-# 5. Compile Native Android APK, Windows Desktop EXE & Web HTML Packages
-Write-Host "[5/5] Compiling Android APK, Windows EXE & Web HTML Packages..." -ForegroundColor Yellow
-flutter build apk --debug
-flutter build windows
-flutter build web
-
-# Copy Output APK, Windows EXE, and Web HTML Bundles to workspace bin directory
+# 5. Compile Native Android APK (Release AOT + ABI Splits), Windows EXE & Web HTML Packages
+Write-Host "[5/5] Compiling Android Release APKs, Windows EXE & Web HTML Packages..." -ForegroundColor Yellow
 if (-not (Test-Path $BIN_OUT)) { New-Item -ItemType Directory -Path $BIN_OUT -Force }
 
-$BUILT_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-debug.apk"
-$TARGET_APK = "$BIN_OUT\texttalk-$APP_VERSION-flutter-debug.apk"
+$BUILT_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-release.apk"
+$TARGET_APK = "$BIN_OUT\texttalk-$APP_VERSION-flutter-release.apk"
+$BUILT_ARM32_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-armeabi-v7a-release.apk"
+$TARGET_ARM32_APK = "$BIN_OUT\texttalk-$APP_VERSION-arm32-release.apk"
+$BUILT_ARM64_APK = "$SCRIPT_DIR\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk"
+$TARGET_ARM64_APK = "$BIN_OUT\texttalk-$APP_VERSION-arm64-release.apk"
+
+flutter build apk --release
+if (Test-Path $BUILT_APK) {
+    Copy-Item -Path $BUILT_APK -Destination $TARGET_APK -Force
+}
+
+flutter build apk --release --split-per-abi
+if (Test-Path $BUILT_ARM32_APK) {
+    Copy-Item -Path $BUILT_ARM32_APK -Destination $TARGET_ARM32_APK -Force
+}
+if (Test-Path $BUILT_ARM64_APK) {
+    Copy-Item -Path $BUILT_ARM64_APK -Destination $TARGET_ARM64_APK -Force
+}
+
+flutter build windows
+flutter build web
 
 $BUILT_EXE_DIR = "$SCRIPT_DIR\build\windows\x64\runner\Release"
 $TARGET_EXE_DIR = "$BIN_OUT\texttalk-windows-release"
 
 $BUILT_WEB_DIR = "$SCRIPT_DIR\build\web"
 $TARGET_WEB_DIR = "$BIN_OUT\texttalk-web-release"
-
-if (Test-Path $BUILT_APK) {
-    Copy-Item -Path $BUILT_APK -Destination $TARGET_APK -Force
-}
 
 if (Test-Path $BUILT_EXE_DIR) {
     # Stop any running text_talk_flutter.exe launched from bin/ so locked DLLs/icudtl.dat can be overwritten.
@@ -238,7 +249,9 @@ exit
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Green
 Write-Host "  [+] Flutter Multi-Platform Build Complete!" -ForegroundColor Green
-Write-Host "      Android APK: $TARGET_APK" -ForegroundColor Yellow
+Write-Host "      Android APK (Universal): $TARGET_APK" -ForegroundColor Yellow
+Write-Host "      Android APK (32-bit):    $TARGET_ARM32_APK" -ForegroundColor Yellow
+Write-Host "      Android APK (64-bit):    $TARGET_ARM64_APK" -ForegroundColor Yellow
 Write-Host "      Windows EXE: $TARGET_EXE_DIR\text_talk_flutter.exe" -ForegroundColor Yellow
 Write-Host "      Web HTML5:   $TARGET_WEB_DIR\index.html" -ForegroundColor Yellow
 Write-Host "      Web Manager: $TARGET_WEB_DIR\run_web_server.bat" -ForegroundColor Green

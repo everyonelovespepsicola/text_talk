@@ -96,6 +96,7 @@ class _MainTabShellState extends State<MainTabShell> {
   final GlobalKey<State<ConnectionScreen>> _connectionKey = GlobalKey();
   final GlobalKey<ChatScreenState> _chatKey = GlobalKey();
   final RoomTorrentManager _torrentManager = RoomTorrentManager();
+  final Set<int> _visitedTabs = {0};
   int _currentIndex = 0;
   String _activeHandle = "";
   String _activeRoomPin = "";
@@ -120,6 +121,7 @@ class _MainTabShellState extends State<MainTabShell> {
       _activeRoomPin = pin;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
       _inActiveChatSession = true;
+      _visitedTabs.add(1);
       _currentIndex = 1; // Switch to Chat tab
     });
   }
@@ -136,6 +138,7 @@ class _MainTabShellState extends State<MainTabShell> {
 
   void _switchTab(int index) {
     setState(() {
+      _visitedTabs.add(index);
       _currentIndex = index;
     });
     if (index == 0) {
@@ -180,28 +183,34 @@ class _MainTabShellState extends State<MainTabShell> {
                 ],
               ),
             ),
-      TorrentsScreen(
-        manager: _torrentManager,
-        activeRoomPin: _activeRoomPin,
-        inActiveSession: _inActiveChatSession,
-        onSeedAdded: (torrent) async {
-          _chatKey.currentState?.addLocalSeedMessage(torrent);
-        },
-      ),
-      SettingsScreen(
-        onSettingsChanged: () {
-          dynamic state = _connectionKey.currentState;
-          state?.refreshSavedData();
-          setState(() {});
-        },
-        onThemeCityChanged: widget.onThemeCityChanged,
-      ),
+      _visitedTabs.contains(2)
+          ? TorrentsScreen(
+              manager: _torrentManager,
+              activeRoomPin: _activeRoomPin,
+              inActiveSession: _inActiveChatSession,
+              onSeedAdded: (torrent) async {
+                _chatKey.currentState?.addLocalSeedMessage(torrent);
+              },
+            )
+          : const SizedBox.shrink(),
+      _visitedTabs.contains(3)
+          ? SettingsScreen(
+              onSettingsChanged: () {
+                dynamic state = _connectionKey.currentState;
+                state?.refreshSavedData();
+                setState(() {});
+              },
+              onThemeCityChanged: widget.onThemeCityChanged,
+            )
+          : const SizedBox.shrink(),
       if (kTextTalkTestMode)
-        TestHarnessTab(
-          onLaunchLoopbackDemoRoom: () {
-            _startChatSession('TestUser', '324842');
-          },
-        ),
+        _visitedTabs.contains(4)
+            ? TestHarnessTab(
+                onLaunchLoopbackDemoRoom: () {
+                  _startChatSession('TestUser', '324842');
+                },
+              )
+            : const SizedBox.shrink(),
     ];
 
     return Scaffold(
