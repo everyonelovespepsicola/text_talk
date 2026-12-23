@@ -1438,6 +1438,45 @@ void main() {
     await manager.clearSession();
     manager.dispose();
   });
+
+  test('normalizeCustomRelayUrl and saveActiveRelay handle ntfy URLs and bearer tokens cleanly', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(
+      ChatLogic.normalizeCustomRelayUrl('ntfy.example.com'),
+      'https://ntfy.example.com',
+    );
+    expect(
+      ChatLogic.normalizeCustomRelayUrl('192.168.1.40', '8080'),
+      'http://192.168.1.40:8080',
+    );
+    expect(
+      ChatLogic.normalizeCustomRelayUrl('https://ntfy.myhost.org/', ''),
+      'https://ntfy.myhost.org',
+    );
+
+    await ChatLogic.saveActiveRelay('Custom (ntfy.example.com)', 'https://ntfy.example.com', 'tk_secret123');
+    final saved = await ChatLogic.loadActiveRelay();
+    expect(saved['url'], 'https://ntfy.example.com');
+    expect(saved['public_key'], 'tk_secret123');
+
+    // Clearing the optional token removes it from storage instead of keeping stale value.
+    await ChatLogic.saveActiveRelay('Custom (ntfy.example.com)', 'https://ntfy.example.com', '');
+    final cleared = await ChatLogic.loadActiveRelay();
+    expect(cleared['public_key'], '');
+  });
+
+  testWidgets('SettingsScreen exposes Custom Self-Hosted ntfy Relay and Custom Swarm Trackers without RustDesk placeholders', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Custom Self-Hosted ntfy Relay:'), findsOneWidget);
+    expect(find.text('Custom Swarm Trackers (wss://):'), findsOneWidget);
+    expect(find.text('Save Custom ntfy Relay'), findsOneWidget);
+    expect(find.text('Save Trackers'), findsOneWidget);
+    expect(find.textContaining('21116'), findsNothing);
+    expect(find.textContaining('Server Public Key'), findsNothing);
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

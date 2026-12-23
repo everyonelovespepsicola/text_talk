@@ -347,9 +347,43 @@ class ChatLogic {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(keyActiveRelayName, name);
     await prefs.setString(keyActiveRelayUrl, url);
-    if (pubKey != null && pubKey.isNotEmpty) {
-      await prefs.setString(keyActivePublicKey, pubKey);
+    if (pubKey != null) {
+      final cleanToken = pubKey.trim();
+      if (cleanToken.isNotEmpty) {
+        await prefs.setString(keyActivePublicKey, cleanToken);
+      } else {
+        await prefs.remove(keyActivePublicKey);
+      }
     }
+  }
+
+  /// Normalizes a custom self-hosted `ntfy` HTTP/HTTPS relay URL + optional port.
+  static String normalizeCustomRelayUrl(String rawHost, [String rawPort = '']) {
+    final host = rawHost.trim().replaceAll(RegExp(r'/+$'), '');
+    if (host.isEmpty) return '';
+    final port = rawPort.trim();
+    final portNum = int.tryParse(port);
+    final hasExplicitScheme =
+        host.startsWith('http://') || host.startsWith('https://');
+    final isIpOrLocal = RegExp(r'^(\d{1,3}\.){3}\d{1,3}(:\d+)?$').hasMatch(host) ||
+        host.toLowerCase().startsWith('localhost');
+    final scheme = hasExplicitScheme
+        ? ''
+        : ((portNum == 443 || (port.isEmpty && !isIpOrLocal)) ? 'https://' : 'http://');
+    var combined = '$scheme$host';
+    final schemeEnd = combined.indexOf('//') + 2;
+    if (portNum != null && !combined.contains(':', schemeEnd)) {
+      combined = '$combined:$portNum';
+    }
+    return combined.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  static Future<Map<String, String>> _relayAuthHeadersForUrl(String baseUrl) async {
+    if (_isPublicNtfyRelay(baseUrl)) return const {};
+    final prefs = await SharedPreferences.getInstance();
+    final token = (prefs.getString(keyActivePublicKey) ?? '').trim();
+    if (token.isEmpty) return const {};
+    return {'Authorization': 'Bearer $token'};
   }
 
   /// Normalizes a cloud history `since` string: `"all"` (unlimited) or `<N><h|m|s>` (e.g. `12h`, `5m`, `5s`).
@@ -731,7 +765,8 @@ class ChatLogic {
     final sw = Stopwatch()..start();
     try {
       final uri = Uri.parse('$clean/tt_health_probe_9911/json?poll=1&since=5s');
-      final res = await http.get(uri).timeout(const Duration(seconds: 5));
+      final authHeaders = await _relayAuthHeadersForUrl(clean);
+      final res = await http.get(uri, headers: authHeaders).timeout(const Duration(seconds: 5));
       sw.stop();
       if (res.statusCode == 200) {
         return (url: clean, ok: true, latencyMs: sw.elapsedMilliseconds, detail: '200 OK (${sw.elapsedMilliseconds}ms)');
@@ -806,12 +841,15 @@ class ChatLogic {
   }) async {
     try {
       final url = Uri.parse(_topicEndpoint(baseUrl, topic));
+      final authHeaders = await _relayAuthHeadersForUrl(baseUrl);
+      final headers = <String, String>{
+        'Content-Type': 'text/plain',
+        'Connection': 'close',
+        ...authHeaders,
+      };
       final response = await http.post(
         url,
-        headers: {
-          'Content-Type': 'text/plain',
-          'Connection': 'close',
-        },
+        headers: headers,
         body: encryptedPayload,
       ).timeout(Duration(seconds: timeoutSeconds));
       if (response.statusCode == 200 || response.statusCode == 201) {
@@ -830,10 +868,7 @@ class ChatLogic {
         await Future.delayed(Duration(milliseconds: waitMs));
         final retryRes = await http.post(
           url,
-          headers: {
-            'Content-Type': 'text/plain',
-            'Connection': 'close',
-          },
+          headers: headers,
           body: encryptedPayload,
         ).timeout(Duration(seconds: timeoutSeconds + 2));
         if (retryRes.statusCode == 200 || retryRes.statusCode == 201) {
@@ -1136,7 +1171,10 @@ class ChatLogic {
           try {
             final sinceParam = reconnectSinceParam();
             final pollUrl = "$endpoint/json?poll=1&since=$sinceParam";
-            final res = await http.get(Uri.parse(pollUrl)).timeout(const Duration(seconds: 6));
+            final authHeaders = await _relayAuthHeadersForUrl(primaryRelay);
+            final res = await http
+                .get(Uri.parse(pollUrl), headers: authHeaders)
+                .timeout(const Duration(seconds: 6));
             if (res.statusCode == 200 && !cancelled) {
               for (final line in res.body.split('\n')) {
                 if (cancelled || controller.isClosed) break;
@@ -1169,7 +1207,9 @@ class ChatLogic {
           try {
             final sinceParam = reconnectSinceParam();
             final streamUrl = "$endpoint/json?since=$sinceParam";
+            final authHeaders = await _relayAuthHeadersForUrl(primaryRelay);
             final request = http.Request('GET', Uri.parse(streamUrl));
+            request.headers.addAll(authHeaders);
             final response = await client.send(request).timeout(const Duration(seconds: 10));
 
             if (response.statusCode == 200 && !cancelled) {

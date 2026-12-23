@@ -19,8 +19,9 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _hostController = TextEditingController();
-  final TextEditingController _portController = TextEditingController(text: "21116");
-  final TextEditingController _pubkeyController = TextEditingController();
+  final TextEditingController _portController = TextEditingController();
+  final TextEditingController _authTokenController = TextEditingController();
+  final TextEditingController _customTrackersController = TextEditingController();
   final TextEditingController _historySinceController = TextEditingController(text: ChatLogic.defaultHistorySince);
   static const String _swarmAllPreset = "Torrent Swarm (All wss:// Trackers - Default)";
   static const String _swarmOpenWtPreset = "Torrent Tracker: OpenWebTorrent (wss://)";
@@ -48,7 +49,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _hostController.dispose();
     _portController.dispose();
-    _pubkeyController.dispose();
+    _authTokenController.dispose();
+    _customTrackersController.dispose();
     _historySinceController.dispose();
     super.dispose();
   }
@@ -67,8 +69,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
-      if (_pubkeyController.text.isEmpty && activeRelay['public_key'] != null) {
-        _pubkeyController.text = activeRelay['public_key']!;
+      _customTrackersController.text = trackers.join('\n');
+      if (_authTokenController.text.isEmpty && activeRelay['public_key'] != null) {
+        _authTokenController.text = activeRelay['public_key']!;
+      }
+      if (_hostController.text.isEmpty && _activeRelayName.startsWith('Custom (')) {
+        _hostController.text = _activeRelayUrl;
       }
       if (useSwarm) {
         if (trackers.length == 1 && trackers.first.contains('openwebtorrent')) {
@@ -298,19 +304,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _saveCustomServer() async {
     final host = _hostController.text.trim();
-    if (host.isEmpty) return;
-    final port = _portController.text.trim().isEmpty ? "21116" : _portController.text.trim();
-    final pubKey = _pubkeyController.text.trim();
-
-    String formattedUrl = host;
-    if (!formattedUrl.startsWith("http://") && !formattedUrl.startsWith("https://")) {
-      formattedUrl = "http://$formattedUrl";
+    if (host.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a self-hosted ntfy server URL or IP first.')),
+      );
+      return;
     }
-    if (!formattedUrl.contains(":", formattedUrl.indexOf("//") + 2)) {
-      formattedUrl = "$formattedUrl:$port";
-    }
+    final port = _portController.text.trim();
+    final token = _authTokenController.text.trim();
+    final formattedUrl = ChatLogic.normalizeCustomRelayUrl(host, port);
+    if (formattedUrl.isEmpty) return;
 
-    final customName = "Custom ($host:$port)";
+    final uri = Uri.tryParse(formattedUrl);
+    final labelHost = uri != null && uri.host.isNotEmpty ? uri.host : host;
+    final customName = port.isNotEmpty
+        ? "Custom ($labelHost:$port)"
+        : "Custom ($labelHost)";
 
     setState(() {
       _selectedPreset = customName;
@@ -318,12 +327,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _activeRelayUrl = formattedUrl;
     });
 
-    await ChatLogic.saveActiveRelay(customName, formattedUrl, pubKey);
+    await ChatLogic.saveActiveRelay(customName, formattedUrl, token);
     if (!mounted) return;
     widget.onSettingsChanged?.call();
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('🟢 Saved Custom Server: $customName ($formattedUrl)')),
+      SnackBar(content: Text('🟢 Saved Custom ntfy Relay: $formattedUrl')),
+    );
+  }
+
+  Future<void> _saveCustomTrackers({bool resetDefaults = false}) async {
+    final list = resetDefaults
+        ? List<String>.from(ChatLogic.defaultSwarmTrackers)
+        : _customTrackersController.text
+            .split(RegExp(r'[\r\n,]+'))
+            .map((e) => e.trim())
+            .where((e) => e.startsWith('wss://') || e.startsWith('ws://'))
+            .toList();
+    if (list.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter at least one wss:// or ws:// WebTorrent tracker URL.')),
+      );
+      return;
+    }
+    await ChatLogic.saveSwarmTrackers(list);
+    await ChatLogic.saveUseSwarmTrackers(true);
+    final loaded = await ChatLogic.loadSwarmTrackers();
+    if (!mounted) return;
+    setState(() {
+      _useSwarmTrackers = true;
+      _selectedNetworkMode = 'Swarm';
+      _customTrackersController.text = loaded.join('\n');
+    });
+    widget.onSettingsChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          resetDefaults
+              ? '🧲 Restored default WebTorrent wss:// trackers'
+              : '🧲 Saved ${loaded.length} Swarm tracker(s)',
+        ),
+      ),
     );
   }
 
@@ -630,7 +674,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 14),
 
-              // 3. Custom Private Server Setup Card
+              // 3. Custom Self-Hosted Relay & Swarm Trackers Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
@@ -642,15 +686,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Custom Private Relay Setup:',
+                      'Custom Self-Hosted ntfy Relay:',
                       style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Connect to your own ntfy HTTP/HTTPS server (not RustDesk hbbs/hbbr)',
+                      style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                     ),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _hostController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Server IP / Host (e.g. 103.89.15.65)',
+                        hintText: 'ntfy URL or IP (e.g. https://ntfy.yourdomain.com)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
                         fillColor: inputBg,
@@ -664,7 +713,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       keyboardType: TextInputType.number,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Relay Port (Default: 21116)',
+                        hintText: 'Port (Optional, e.g. 443 or 8080)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
                         fillColor: inputBg,
@@ -674,10 +723,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 8),
                     TextField(
-                      controller: _pubkeyController,
+                      controller: _authTokenController,
+                      obscureText: true,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Server Public Key (Optional)',
+                        hintText: 'ntfy Bearer Auth Token (Optional, tk_...)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
                         fillColor: inputBg,
@@ -685,7 +735,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
@@ -696,8 +746,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
                         onPressed: _saveCustomServer,
-                        child: const Text('Save Custom Relay', style: TextStyle(fontWeight: FontWeight.bold)),
+                        child: const Text('Save Custom ntfy Relay', style: TextStyle(fontWeight: FontWeight.bold)),
                       ),
+                    ),
+                    Divider(color: borderAccent, height: 22),
+                    Text(
+                      'Custom Swarm Trackers (wss://):',
+                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'One WebSocket tracker URL per line for WebRTC peer discovery',
+                      style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _customTrackersController,
+                      maxLines: 3,
+                      minLines: 2,
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                      decoration: InputDecoration(
+                        hintText: 'wss://tracker.openwebtorrent.com\nwss://tracker.yourdomain.com',
+                        hintStyle: const TextStyle(color: Color(0xFF506070)),
+                        filled: true,
+                        fillColor: inputBg,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primaryAccent,
+                              foregroundColor: onPrimary,
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: () => _saveCustomTrackers(),
+                            child: const Text('Save Trackers', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: secondaryAccent,
+                            side: BorderSide(color: borderAccent),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          ),
+                          onPressed: () => _saveCustomTrackers(resetDefaults: true),
+                          child: const Text('Reset Defaults', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
                     ),
                   ],
                 ),
