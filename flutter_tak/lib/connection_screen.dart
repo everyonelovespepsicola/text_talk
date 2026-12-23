@@ -20,6 +20,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   String _lastSavedRoomKey = "";
   String _activeRelayName = ChatLogic.defaultRelayName;
   bool _useSwarmTrackers = true;
+  List<String> _pendingMagnetTrackers = const [];
 
   @override
   void initState() {
@@ -75,11 +76,69 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     });
   }
 
+  bool _tryApplyMagnetInput(String raw, {bool showFeedback = true}) {
+    final trimmed = raw.trim();
+    if (!trimmed.toLowerCase().startsWith('magnet:?')) return false;
+    final parsed = ChatLogic.parseMagnetUri(trimmed);
+    if (parsed == null) {
+      _pendingMagnetTrackers = const [];
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              '⚠️ That looks like a File/Folder torrent or incomplete magnet. Copy 🔗 from the Room header or Recent Rooms!',
+            ),
+          ),
+        );
+      }
+      return false;
+    }
+
+    final parts = ChatLogic.splitRoomKey(parsed.roomKey);
+    _pendingMagnetTrackers = parsed.trackers;
+    setState(() {
+      if (parts.roomName.isNotEmpty) {
+        _roomNameController.text = parts.roomName;
+        _pinController.text = parts.pin;
+      } else {
+        _roomNameController.text = parsed.roomName.isNotEmpty ? parsed.roomName : parsed.roomKey;
+        _pinController.text = parts.pin.isNotEmpty ? parts.pin : parsed.roomKey;
+      }
+    });
+    if (showFeedback && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('🧲 Unpacked Room: ${ChatLogic.formatRoomDisplay(parsed.roomKey)}'),
+        ),
+      );
+    }
+    return true;
+  }
+
+  Future<void> _pasteRoomMagnet() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (clip?.text ?? '').trim();
+    if (!mounted) return;
+    if (raw.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Clipboard is empty.')),
+      );
+      return;
+    }
+    _roomNameController.text = raw;
+    _tryApplyMagnetInput(raw, showFeedback: true);
+  }
+
   Future<void> _handleCreateRoom() async {
+    final rawRoomInput = _roomNameController.text.trim();
+    if (rawRoomInput.toLowerCase().startsWith('magnet:?')) {
+      await _handleConnectRoom();
+      return;
+    }
     final handle = _handleController.text.trim().isEmpty ? "User" : _handleController.text.trim();
-    final roomName = _roomNameController.text.trim().isEmpty
+    final roomName = rawRoomInput.isEmpty
         ? ChatLogic.generateRoomName()
-        : _roomNameController.text.trim();
+        : rawRoomInput;
     final pin = _pinController.text.trim().isEmpty
         ? ChatLogic.generateSecretPin()
         : _pinController.text.trim();
@@ -102,8 +161,20 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       roomKey = presetRoomKey.trim();
     } else {
       final rawRoomInput = _roomNameController.text.trim();
-      final parsedMagnet = ChatLogic.parseMagnetUri(rawRoomInput);
-      if (parsedMagnet != null) {
+      if (rawRoomInput.toLowerCase().startsWith('magnet:?')) {
+        final parsedMagnet = ChatLogic.parseMagnetUri(rawRoomInput);
+        if (parsedMagnet == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  '⚠️ That looks like a File/Folder torrent or incomplete magnet. Copy 🔗 from the Room header or Recent Rooms!',
+                ),
+              ),
+            );
+          }
+          return;
+        }
         roomKey = parsedMagnet.roomKey;
         if (parsedMagnet.trackers.isNotEmpty) {
           await ChatLogic.saveSwarmTrackers(parsedMagnet.trackers);
@@ -114,14 +185,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         if (roomName.isEmpty || pin.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Please enter both Room Name and Secret PIN (or paste a magnet link / tap Create Room)!'),
+              content: Text('Please enter both Room Name and Secret PIN (or paste a Room Magnet / tap Create Room)!'),
             ),
           );
           return;
         }
+        if (_pendingMagnetTrackers.isNotEmpty) {
+          await ChatLogic.saveSwarmTrackers(_pendingMagnetTrackers);
+        }
         roomKey = ChatLogic.composeRoomKey(roomName, pin);
       }
     }
+    _pendingMagnetTrackers = const [];
 
     await ChatLogic.saveUserConfig(handle, roomKey);
     await ChatLogic.saveRecentPeer(roomKey);
@@ -259,6 +334,13 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     TextField(
                       controller: _roomNameController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
+                      onChanged: (val) {
+                        if (val.trim().toLowerCase().startsWith('magnet:?')) {
+                          _tryApplyMagnetInput(val, showFeedback: true);
+                        } else {
+                          _pendingMagnetTrackers = const [];
+                        }
+                      },
                       decoration: InputDecoration(
                         hintText: 'Room Name or Magnet (e.g. workshop or magnet:?...)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
@@ -268,6 +350,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(8),
                           borderSide: BorderSide.none,
+                        ),
+                        suffixIcon: IconButton(
+                          tooltip: 'Paste Room Magnet',
+                          icon: Icon(Icons.content_paste, color: secondaryAccent, size: 19),
+                          onPressed: _pasteRoomMagnet,
                         ),
                       ),
                     ),

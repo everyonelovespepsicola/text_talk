@@ -683,7 +683,6 @@ class ChatLogic {
       final multi = Uri(query: query).queryParametersAll;
       final secretKey = (params['x.tt'] ?? '').trim();
       final dn = (params['dn'] ?? '').trim();
-      final xt = (params['xt'] ?? '').trim();
       final trackers = (multi['tr'] ?? const <String>[])
           .map((e) => e.trim())
           .where((e) => e.startsWith('wss://') || e.startsWith('ws://'))
@@ -697,15 +696,7 @@ class ChatLogic {
           trackers: trackers,
         );
       }
-      if (xt.toLowerCase().startsWith('urn:btih:')) {
-        final hash = xt.substring('urn:btih:'.length).trim();
-        return (
-          roomKey: dn.isNotEmpty ? composeRoomKey(dn, hash) : hash,
-          roomName: dn,
-          pin: hash,
-          trackers: trackers,
-        );
-      }
+      // File/Folder magnets carry xl= without a room secret x.tt= and must NOT open a fake chat room.
     } catch (_) {}
     return null;
   }

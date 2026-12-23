@@ -1496,8 +1496,8 @@ class ChatScreenState extends State<ChatScreen> {
               final magnet = ChatLogic.buildMagnetUri(widget.roomPin);
               Clipboard.setData(ClipboardData(text: magnet));
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('🧲 Room Magnet link copied to clipboard!'),
+                SnackBar(
+                  content: Text('🧲 Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!'),
                 ),
               );
             },

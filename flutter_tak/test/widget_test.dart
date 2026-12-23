@@ -1622,6 +1622,18 @@ void main() {
 
     expect(connectedHandle, 'Phone1');
     expect(connectedRoomKey, 'familyline:121231');
+
+    // File/folder torrent magnets without a room secret x.tt= must NOT open a fake chat room.
+    const fileMagnet =
+        'magnet:?xt=urn:btih:9c2961779f649b18a329ed9fbd703c7c0d49599f&dn=test01&xl=281841&tr=wss%3A%2F%2Ftracker.openwebtorrent.com';
+    expect(ChatLogic.parseMagnetUri(fileMagnet), isNull);
+
+    connectedRoomKey = null;
+    await tester.enterText(fields.at(1), fileMagnet);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(connectedRoomKey, isNull);
   });
 }
 
