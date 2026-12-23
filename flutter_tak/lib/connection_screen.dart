@@ -171,8 +171,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final cardBg = theme.cardColor;
     final nestedBg = ThemeEngine.nestedSurface(context);
     final inputBg = ThemeEngine.inputSurface(context);
-    final lastParts = ChatLogic.splitRoomKey(_lastSavedRoomKey);
-    final hasSavedRoom = _lastSavedRoomKey.isNotEmpty;
+    final transportTag = _useSwarmTrackers
+        ? '[SWARM P2P + LAN | RELAY BACKUP]'
+        : '[ONLINE: ${_activeRelayName.toUpperCase()}]';
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -182,7 +183,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header Title + Internal SVG Logo
+              // Header Title + Logo
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -193,118 +194,29 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     filterQuality: FilterQuality.medium,
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    'TextTalk E2EE',
-                    style: TextStyle(
-                      color: secondaryAccent,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Text(
+                      'TextTalk E2EE',
+                      style: TextStyle(
+                        color: secondaryAccent,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
+                  if (_recentPeers.isEmpty)
+                    Flexible(
+                      child: Text(
+                        transportTag,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF4CAF50),
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
                 ],
-              ),
-              const SizedBox(height: 14),
-
-              // 1. Active Relay & Last Session Card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14.0),
-                decoration: BoxDecoration(
-                  color: cardBg,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'ACTIVE RELAY & LAST ROOM',
-                          style: TextStyle(
-                            color: Color(0xFF90A0B0),
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Flexible(
-                          child: Text(
-                            _useSwarmTrackers
-                                ? '[SWARM P2P + LAN | RELAY BACKUP]'
-                                : '[ONLINE: ${_activeRelayName.toUpperCase()}]',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFF4CAF50),
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                hasSavedRoom
-                                    ? (lastParts.roomName.isNotEmpty
-                                        ? 'Room: ${lastParts.roomName}'
-                                        : 'Room: ${lastParts.pin}')
-                                    : 'No saved room yet',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                hasSavedRoom
-                                    ? (lastParts.roomName.isNotEmpty
-                                        ? 'Secret PIN: ${lastParts.pin}'
-                                        : 'Legacy Room PIN')
-                                    : 'Enter a Room Name and Secret PIN below to start.',
-                                style: const TextStyle(
-                                  color: Color(0xFFB0C0D0),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (hasSavedRoom) ...[
-                          IconButton(
-                            tooltip: 'Copy Room Magnet Link',
-                            icon: Icon(Icons.link, color: secondaryAccent, size: 20),
-                            onPressed: () {
-                              final magnet = ChatLogic.buildMagnetUri(_lastSavedRoomKey);
-                              Clipboard.setData(ClipboardData(text: magnet));
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('🧲 Room Magnet link copied!')),
-                              );
-                            },
-                          ),
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryAccent,
-                              foregroundColor: onPrimary,
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            onPressed: () => _handleConnectRoom(_lastSavedRoomKey),
-                            child: const Text('Rejoin', style: TextStyle(fontWeight: FontWeight.bold)),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
               ),
               const SizedBox(height: 14),
 
@@ -462,52 +374,161 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     final roomName = peer['room_name'] ?? '';
                     final pin = peer['pin'] ?? rawKey;
                     final seen = peer['last_seen'] ?? 'Saved Session';
+                    final isPrimaryLastRoom = _lastSavedRoomKey.isNotEmpty
+                        ? rawKey == _lastSavedRoomKey
+                        : idx == 0;
                     final titleText = roomName.isNotEmpty ? 'Room: $roomName' : 'Room PIN: $pin';
-                    final subtitleText = roomName.isNotEmpty ? 'PIN: $pin • $seen' : 'Last active: $seen';
+                    final subtitleText = isPrimaryLastRoom
+                        ? (roomName.isNotEmpty ? 'Secret PIN: $pin' : 'Legacy Room PIN')
+                        : (roomName.isNotEmpty ? 'PIN: $pin • $seen' : 'Last active: $seen');
+
+                    Widget buildActionButtons() {
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primaryAccent,
+                              foregroundColor: onPrimary,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            ),
+                            onPressed: () => _handleConnectRoom(rawKey),
+                            child: const Text('Join', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFD32F2F),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                            onPressed: () => _confirmDeletePeer(rawKey),
+                            child: const Text('Del', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ),
+                        ],
+                      );
+                    }
+
+                    Widget buildTransportAndMagnet() {
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: inputBg,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                transportTag,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFF4CAF50),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: 'Copy Room Magnet Link',
+                            padding: const EdgeInsets.all(6),
+                            constraints: const BoxConstraints(),
+                            icon: Icon(Icons.link, color: secondaryAccent, size: 19),
+                            onPressed: () {
+                              final magnet = ChatLogic.buildMagnetUri(rawKey);
+                              Clipboard.setData(ClipboardData(text: magnet));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('🧲 Room Magnet link copied!')),
+                              );
+                            },
+                          ),
+                        ],
+                      );
+                    }
+
                     return Card(
-                      color: nestedBg,
+                      color: isPrimaryLastRoom ? cardBg : nestedBg,
                       margin: const EdgeInsets.only(bottom: 8.0),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    titleText,
-                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    subtitleText,
-                                    style: const TextStyle(color: Color(0xFF708090), fontSize: 11),
-                                  ),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final isWide = constraints.maxWidth >= 560;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            spacing: 8,
+                                            runSpacing: 4,
+                                            children: [
+                                              Text(
+                                                titleText,
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 14,
+                                                ),
+                                              ),
+                                              if (isPrimaryLastRoom)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(
+                                                    horizontal: 7,
+                                                    vertical: 2,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: nestedBg,
+                                                    borderRadius: BorderRadius.circular(5),
+                                                  ),
+                                                  child: const Text(
+                                                    'ACTIVE RELAY & LAST ROOM',
+                                                    style: TextStyle(
+                                                      color: Color(0xFF90A0B0),
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            subtitleText,
+                                            style: TextStyle(
+                                              color: isPrimaryLastRoom
+                                                  ? const Color(0xFFB0C0D0)
+                                                  : const Color(0xFF708090),
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (isPrimaryLastRoom && isWide) ...[
+                                      const SizedBox(width: 8),
+                                      buildTransportAndMagnet(),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    buildActionButtons(),
+                                  ],
+                                ),
+                                if (isPrimaryLastRoom && !isWide) ...[
+                                  const SizedBox(height: 8),
+                                  buildTransportAndMagnet(),
                                 ],
-                              ),
-                            ),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: primaryAccent,
-                                foregroundColor: onPrimary,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                              ),
-                              onPressed: () => _handleConnectRoom(rawKey),
-                              child: const Text('Join', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                            ),
-                            const SizedBox(width: 8),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFD32F2F),
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                              ),
-                              onPressed: () => _confirmDeletePeer(rawKey),
-                              child: const Text('Del', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                            ),
-                          ],
+                              ],
+                            );
+                          },
                         ),
                       ),
                     );

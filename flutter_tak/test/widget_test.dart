@@ -1567,6 +1567,33 @@ void main() {
     await manager.clearSession();
     manager.dispose();
   });
+
+  testWidgets('ConnectionScreen combines active relay status and magnet link into Recent Rooms without duplicate Rejoin card', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      ChatLogic.keyHandle: 'Userpc',
+      ChatLogic.keyPin: 'pc:123456',
+      ChatLogic.keyRecentPeers: ['pc:123456', 'familyline:121231'],
+    });
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(size: Size(360, 740)),
+        child: MaterialApp(
+          home: ConnectionScreen(onConnect: (_, __) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Rejoin'), findsNothing);
+    expect(find.text('ACTIVE RELAY & LAST ROOM'), findsOneWidget);
+    expect(find.text('[SWARM P2P + LAN | RELAY BACKUP]'), findsOneWidget);
+    expect(find.byTooltip('Copy Room Magnet Link'), findsOneWidget);
+    expect(find.text('Room: pc'), findsOneWidget);
+    expect(find.text('Room: familyline'), findsOneWidget);
+    expect(find.text('Join'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {
