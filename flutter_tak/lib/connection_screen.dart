@@ -386,6 +386,24 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       return Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          IconButton(
+                            tooltip: 'Copy Room Magnet Link',
+                            padding: const EdgeInsets.all(6),
+                            constraints: const BoxConstraints(),
+                            icon: Icon(Icons.link, color: secondaryAccent, size: 19),
+                            onPressed: () {
+                              final magnet = ChatLogic.buildMagnetUri(rawKey);
+                              Clipboard.setData(ClipboardData(text: magnet));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    '🧲 Magnet link copied for ${roomName.isNotEmpty ? roomName : pin}!',
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 4),
                           ElevatedButton(
                             style: ElevatedButton.styleFrom(
                               backgroundColor: primaryAccent,
@@ -409,43 +427,22 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       );
                     }
 
-                    Widget buildTransportAndMagnet() {
-                      return Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: inputBg,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                transportTag,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFF4CAF50),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
+                    Widget buildTransportBadge() {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: inputBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          transportTag,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFF4CAF50),
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
                           ),
-                          const SizedBox(width: 4),
-                          IconButton(
-                            tooltip: 'Copy Room Magnet Link',
-                            padding: const EdgeInsets.all(6),
-                            constraints: const BoxConstraints(),
-                            icon: Icon(Icons.link, color: secondaryAccent, size: 19),
-                            onPressed: () {
-                              final magnet = ChatLogic.buildMagnetUri(rawKey);
-                              Clipboard.setData(ClipboardData(text: magnet));
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('🧲 Room Magnet link copied!')),
-                              );
-                            },
-                          ),
-                        ],
+                        ),
                       );
                     }
 
@@ -516,15 +513,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                     ),
                                     if (isPrimaryLastRoom && isWide) ...[
                                       const SizedBox(width: 8),
-                                      buildTransportAndMagnet(),
-                                      const SizedBox(width: 8),
+                                      Flexible(child: buildTransportBadge()),
+                                      const SizedBox(width: 4),
                                     ],
                                     buildActionButtons(),
                                   ],
                                 ),
                                 if (isPrimaryLastRoom && !isWide) ...[
                                   const SizedBox(height: 8),
-                                  buildTransportAndMagnet(),
+                                  buildTransportBadge(),
                                 ],
                               ],
                             );

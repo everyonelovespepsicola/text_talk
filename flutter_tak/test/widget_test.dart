@@ -1588,7 +1588,7 @@ void main() {
     expect(find.text('Rejoin'), findsNothing);
     expect(find.text('ACTIVE RELAY & LAST ROOM'), findsOneWidget);
     expect(find.text('[SWARM P2P + LAN | RELAY BACKUP]'), findsOneWidget);
-    expect(find.byTooltip('Copy Room Magnet Link'), findsOneWidget);
+    expect(find.byTooltip('Copy Room Magnet Link'), findsNWidgets(2));
     expect(find.text('Room: pc'), findsOneWidget);
     expect(find.text('Room: familyline'), findsOneWidget);
     expect(find.text('Join'), findsNWidgets(2));
