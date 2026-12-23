@@ -1594,6 +1594,35 @@ void main() {
     expect(find.text('Join'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('ConnectionScreen shows Room Name or Magnet hint and connects from pasted magnet URI', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    String? connectedHandle;
+    String? connectedRoomKey;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectionScreen(
+          onConnect: (handle, roomKey) {
+            connectedHandle = handle;
+            connectedRoomKey = roomKey;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Room Name or Magnet (e.g. workshop or magnet:?...)'), findsOneWidget);
+    final magnet = ChatLogic.buildMagnetUri('familyline:121231');
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'Phone1');
+    await tester.enterText(fields.at(1), magnet);
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+
+    expect(connectedHandle, 'Phone1');
+    expect(connectedRoomKey, 'familyline:121231');
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

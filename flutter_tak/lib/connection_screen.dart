@@ -260,7 +260,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       controller: _roomNameController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Room Name (e.g. workshop)',
+                        hintText: 'Room Name or Magnet (e.g. workshop or magnet:?...)',
                         hintStyle: const TextStyle(color: Color(0xFF506070)),
                         filled: true,
                         fillColor: inputBg,
