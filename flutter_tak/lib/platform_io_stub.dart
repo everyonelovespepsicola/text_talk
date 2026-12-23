@@ -25,6 +25,27 @@ Future<String> saveFileBytesImpl(String safeFileName, Uint8List bytes) async {
 /// Web stub for reading local file paths.
 Future<Uint8List?> readFileBytesFromPathImpl(String path) async => null;
 
+/// Web stub for querying disk file byte length.
+Future<int> getFileSizeImpl(String path) async => 0;
+
+/// Web stub for disk slice read.
+Future<Uint8List?> readFileSliceImpl(String path, int offset, int length) async => null;
+
+/// Web stub for streaming SHA-256 hash computation.
+Future<String> computeFileSha256Impl(String path) async => '';
+
+/// Web stub for preparing a virtual download target path.
+Future<String> createDownloadTargetFileImpl(String safeFileName) async => 'web-memory://$safeFileName';
+
+/// Web stub for opening a disk writer handle.
+Future<Object?> openRandomAccessWriterImpl(String path) async => null;
+
+/// Web stub for writing a slice to a disk writer handle.
+Future<bool> writeRandomAccessSliceImpl(Object? handle, int offset, Uint8List bytes) async => false;
+
+/// Web stub for closing a disk writer handle.
+Future<void> closeRandomAccessWriterImpl(Object? handle) async {}
+
 /// Web stub for writing test reports.
 Future<void> writeReportFileImpl(String path, String contents) async {}
 

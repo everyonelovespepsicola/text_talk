@@ -1,0 +1,635 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'chat_logic.dart';
+import 'platform_io.dart';
+
+enum RoomTorrentState {
+  seeding,
+  available,
+  downloading,
+  paused,
+  completed,
+  error,
+}
+
+class RoomTorrent {
+  final String torrentId;
+  final String fileName;
+  final int fileSize;
+  final int pieceSize;
+  final int totalPieces;
+  final String fileSha256;
+  final String ownerHandle;
+  final String ownerClientId;
+  final DateTime createdAt;
+
+  String? localPath;
+  Uint8List? inMemorySeedBytes;
+  final Map<int, Uint8List> inMemoryReceiveChunks = {};
+  final Set<int> completedPieces = {};
+  final Set<String> seederClientIds = {};
+  RoomTorrentState state;
+  String? errorMessage;
+
+  RoomTorrent({
+    required this.torrentId,
+    required this.fileName,
+    required this.fileSize,
+    required this.pieceSize,
+    required this.totalPieces,
+    required this.fileSha256,
+    required this.ownerHandle,
+    required this.ownerClientId,
+    this.localPath,
+    this.inMemorySeedBytes,
+    this.state = RoomTorrentState.available,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  double get progress {
+    if (state == RoomTorrentState.seeding || state == RoomTorrentState.completed) {
+      return 1.0;
+    }
+    if (totalPieces <= 0) return 0.0;
+    return (completedPieces.length / totalPieces).clamp(0.0, 1.0);
+  }
+
+  String get shortHash =>
+      torrentId.length >= 10 ? torrentId.substring(0, 10) : torrentId;
+
+  String buildMagnetUri([List<String>? trackers]) {
+    final tr = (trackers != null && trackers.isNotEmpty)
+        ? trackers
+        : ChatLogic.defaultSwarmTrackers;
+    final params = <String>[
+      'xt=urn:btih:$torrentId',
+      'dn=${Uri.encodeQueryComponent(fileName)}',
+      'xl=$fileSize',
+      for (final t in tr) 'tr=${Uri.encodeQueryComponent(t)}',
+    ];
+    return 'magnet:?${params.join('&')}';
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
+
+/// Manages room-scoped file torrents: streaming disk-to-disk piece transfer,
+/// multi-seeder swarming over LAN TCP / WebRTC DataChannels, and SHA-256 verification.
+class RoomTorrentManager extends ChangeNotifier {
+  static const int defaultPieceSize = 65536; // 64 KB raw binary pieces
+  static const int autoTorrentThresholdBytes = 10 * 1024 * 1024; // 10 MB
+  static const int downloadWindowSize = 4;
+
+  final List<RoomTorrent> _torrents = [];
+  final Map<String, RoomTorrent> _byId = {};
+  final Map<String, Object?> _writerHandles = {};
+  final Map<String, Set<int>> _inFlightPieces = {};
+  final Map<String, int> _seederCursor = {};
+  final Map<String, Timer> _stallTimers = {};
+  final Map<String, DateTime> _lastNotifyAt = {};
+
+  String _roomPin = '';
+  String _localClientId = '';
+  String _myHandle = '';
+  Future<bool> Function(Map<String, dynamic> packet)? _sendDirectPacket;
+  Future<bool> Function(Map<String, dynamic> packet)? _sendControlPacket;
+  void Function(RoomTorrent torrent)? onTorrentAddedFromPeer;
+
+  List<RoomTorrent> get torrents => List<RoomTorrent>.unmodifiable(_torrents);
+  String get roomPin => _roomPin;
+  bool get hasBoundSession => _roomPin.isNotEmpty && _localClientId.isNotEmpty;
+
+  int get activeTransferCount => _torrents
+      .where((t) =>
+          t.state == RoomTorrentState.seeding ||
+          t.state == RoomTorrentState.downloading ||
+          t.state == RoomTorrentState.available)
+      .length;
+
+  RoomTorrent? getById(String torrentId) => _byId[torrentId];
+
+  void bindSession({
+    required String roomPin,
+    required String localClientId,
+    required String myHandle,
+    required Future<bool> Function(Map<String, dynamic> packet) sendDirectPacket,
+    required Future<bool> Function(Map<String, dynamic> packet) sendControlPacket,
+    void Function(RoomTorrent torrent)? onPeerTorrentAdded,
+  }) {
+    if (_roomPin.isNotEmpty && _roomPin != roomPin) {
+      unawaited(clearSession());
+    }
+    _roomPin = roomPin;
+    _localClientId = localClientId;
+    _myHandle = myHandle;
+    _sendDirectPacket = sendDirectPacket;
+    _sendControlPacket = sendControlPacket;
+    onTorrentAddedFromPeer = onPeerTorrentAdded;
+  }
+
+  /// Creates and registers a local file torrent without loading huge files into RAM,
+  /// then announces its magnet metadata to the room swarm.
+  Future<RoomTorrent?> createLocalSeed({
+    required String fileName,
+    int? fileSize,
+    String? filePath,
+    Uint8List? bytes,
+  }) async {
+    if (!hasBoundSession) return null;
+    final safeName = ChatLogic.sanitizeFileName(fileName);
+    int resolvedSize = fileSize ?? 0;
+    if (resolvedSize <= 0 && filePath != null && filePath.isNotEmpty) {
+      resolvedSize = await getFileSizeImpl(filePath);
+    }
+    if (resolvedSize <= 0 && bytes != null) {
+      resolvedSize = bytes.length;
+    }
+    if (resolvedSize <= 0) return null;
+
+    String digestHex = '';
+    if (filePath != null && filePath.isNotEmpty) {
+      digestHex = await computeFileSha256Impl(filePath);
+    }
+    if (digestHex.isEmpty && bytes != null) {
+      digestHex = sha256.convert(bytes).toString();
+    }
+    if (digestHex.isEmpty) return null;
+
+    final torrentId = sha1
+        .convert(utf8.encode('tt_torrent_v1:$_roomPin:$digestHex:$safeName:$resolvedSize'))
+        .toString();
+
+    final existing = _byId[torrentId];
+    if (existing != null) {
+      existing.localPath = filePath ?? existing.localPath;
+      existing.inMemorySeedBytes = bytes ?? existing.inMemorySeedBytes;
+      existing.state = RoomTorrentState.seeding;
+      existing.seederClientIds.add(_localClientId);
+      notifyListeners();
+      unawaited(announceTorrent(existing));
+      return existing;
+    }
+
+    final totalPieces = (resolvedSize / defaultPieceSize).ceil();
+    final torrent = RoomTorrent(
+      torrentId: torrentId,
+      fileName: safeName,
+      fileSize: resolvedSize,
+      pieceSize: defaultPieceSize,
+      totalPieces: totalPieces,
+      fileSha256: digestHex,
+      ownerHandle: _myHandle,
+      ownerClientId: _localClientId,
+      localPath: filePath,
+      inMemorySeedBytes: bytes,
+      state: RoomTorrentState.seeding,
+    );
+    torrent.seederClientIds.add(_localClientId);
+    for (int i = 0; i < totalPieces; i++) {
+      torrent.completedPieces.add(i);
+    }
+
+    _byId[torrentId] = torrent;
+    _torrents.insert(0, torrent);
+    notifyListeners();
+    await announceTorrent(torrent);
+    return torrent;
+  }
+
+  Future<void> announceTorrent(RoomTorrent torrent) async {
+    if (!hasBoundSession || _sendControlPacket == null) return;
+    await _sendControlPacket!({
+      'type': '_torrent_announce',
+      'torrent_id': torrent.torrentId,
+      'file_name': torrent.fileName,
+      'file_size': torrent.fileSize,
+      'piece_size': torrent.pieceSize,
+      'total_pieces': torrent.totalPieces,
+      'file_sha256': torrent.fileSha256,
+      'owner_handle': torrent.ownerHandle,
+      'owner_client_id': torrent.ownerClientId,
+      'is_seeding': torrent.state == RoomTorrentState.seeding ||
+          torrent.state == RoomTorrentState.completed,
+      'client_id': _localClientId,
+    });
+  }
+
+  void broadcastLoadedTorrents() {
+    for (final t in _torrents) {
+      if (t.state == RoomTorrentState.seeding || t.state == RoomTorrentState.completed) {
+        unawaited(announceTorrent(t));
+      }
+    }
+  }
+
+  Future<void> startDownload(String torrentId, {String? targetPathOverride}) async {
+    final torrent = _byId[torrentId];
+    if (torrent == null || !hasBoundSession) return;
+    if (torrent.state == RoomTorrentState.seeding ||
+        torrent.state == RoomTorrentState.completed) {
+      return;
+    }
+
+    if (torrent.localPath == null || torrent.localPath!.isEmpty) {
+      final targetPath = (targetPathOverride != null && targetPathOverride.isNotEmpty)
+          ? targetPathOverride
+          : await createDownloadTargetFileImpl(torrent.fileName);
+      if (targetPath.isEmpty) {
+        torrent.state = RoomTorrentState.error;
+        torrent.errorMessage = 'Could not allocate output file';
+        notifyListeners();
+        return;
+      }
+      torrent.localPath = targetPath;
+      if (!targetPath.startsWith('web-memory://')) {
+        final writer = await openRandomAccessWriterImpl(targetPath);
+        if (writer != null) {
+          _writerHandles[torrentId] = writer;
+        }
+      }
+    } else if (!_writerHandles.containsKey(torrentId) &&
+        !torrent.localPath!.startsWith('web-memory://')) {
+      final writer = await openRandomAccessWriterImpl(torrent.localPath!);
+      if (writer != null) {
+        _writerHandles[torrentId] = writer;
+      }
+    }
+
+    torrent.errorMessage = null;
+    torrent.state = RoomTorrentState.downloading;
+    notifyListeners();
+    await _requestNextWindow(torrent);
+  }
+
+  void pauseDownload(String torrentId) {
+    final torrent = _byId[torrentId];
+    if (torrent == null || torrent.state != RoomTorrentState.downloading) return;
+    _stallTimers.remove(torrentId)?.cancel();
+    _inFlightPieces.remove(torrentId);
+    torrent.state = RoomTorrentState.paused;
+    notifyListeners();
+  }
+
+  Future<void> removeTorrent(String torrentId) async {
+    _stallTimers.remove(torrentId)?.cancel();
+    _inFlightPieces.remove(torrentId);
+    final handle = _writerHandles.remove(torrentId);
+    if (handle != null) {
+      await closeRandomAccessWriterImpl(handle);
+    }
+    final removed = _byId.remove(torrentId);
+    if (removed != null) {
+      _torrents.remove(removed);
+      removed.inMemoryReceiveChunks.clear();
+      notifyListeners();
+    }
+  }
+
+  Future<void> _requestNextWindow(RoomTorrent torrent) async {
+    if (!hasBoundSession ||
+        _sendControlPacket == null ||
+        torrent.state != RoomTorrentState.downloading) {
+      return;
+    }
+
+    if (torrent.completedPieces.length >= torrent.totalPieces) {
+      await _finalizeDownload(torrent);
+      return;
+    }
+
+    final candidates = torrent.seederClientIds
+        .where((id) => id != _localClientId)
+        .toList();
+    if (candidates.isEmpty && torrent.ownerClientId != _localClientId) {
+      candidates.add(torrent.ownerClientId);
+    }
+    if (candidates.isEmpty) {
+      _armStallTimer(torrent);
+      return;
+    }
+
+    final inFlight = _inFlightPieces.putIfAbsent(torrent.torrentId, () => {});
+    if (inFlight.length >= downloadWindowSize) {
+      _armStallTimer(torrent);
+      return;
+    }
+
+    int? nextIdx;
+    for (int i = 0; i < torrent.totalPieces; i++) {
+      if (!torrent.completedPieces.contains(i) && !inFlight.contains(i)) {
+        nextIdx = i;
+        break;
+      }
+    }
+    if (nextIdx == null) {
+      _armStallTimer(torrent);
+      return;
+    }
+
+    int batchCount = 0;
+    for (int idx = nextIdx; idx < torrent.totalPieces && batchCount < downloadWindowSize - inFlight.length; idx++) {
+      if (torrent.completedPieces.contains(idx) || inFlight.contains(idx)) break;
+      inFlight.add(idx);
+      batchCount++;
+    }
+
+    final cursor = _seederCursor[torrent.torrentId] ?? 0;
+    final chosenSeeder = candidates[cursor % candidates.length];
+    _seederCursor[torrent.torrentId] = cursor + 1;
+
+    _armStallTimer(torrent);
+    await _sendControlPacket!({
+      'type': '_torrent_req',
+      'torrent_id': torrent.torrentId,
+      'target_id': chosenSeeder,
+      'start_idx': nextIdx,
+      'count': batchCount,
+      'client_id': _localClientId,
+    });
+  }
+
+  void _armStallTimer(RoomTorrent torrent) {
+    _stallTimers.remove(torrent.torrentId)?.cancel();
+    if (torrent.state != RoomTorrentState.downloading) return;
+    _stallTimers[torrent.torrentId] = Timer(const Duration(seconds: 4), () {
+      if (torrent.state != RoomTorrentState.downloading) return;
+      _inFlightPieces.remove(torrent.torrentId);
+      unawaited(_requestNextWindow(torrent));
+    });
+  }
+
+  Future<bool> handleIncomingPacket(Map<String, dynamic> packet) async {
+    final type = (packet['type'] ?? '').toString();
+    if (!type.startsWith('_torrent_')) return false;
+    final senderId = (packet['client_id'] ?? '').toString();
+    if (senderId.isNotEmpty && senderId == _localClientId) return true;
+
+    final targetId = (packet['target_id'] ?? '').toString();
+    if (targetId.isNotEmpty && targetId != _localClientId) return true;
+
+    final torrentId = (packet['torrent_id'] ?? '').toString().trim();
+    if (torrentId.isEmpty) return true;
+
+    if (type == '_torrent_announce') {
+      final isSeeding = packet['is_seeding'] == true;
+      final existing = _byId[torrentId];
+      if (existing != null) {
+        if (isSeeding && senderId.isNotEmpty) {
+          existing.seederClientIds.add(senderId);
+          notifyListeners();
+        }
+        return true;
+      }
+
+      final fileName = ChatLogic.sanitizeFileName((packet['file_name'] ?? 'file.bin').toString());
+      final fileSize = packet['file_size'] is int
+          ? packet['file_size'] as int
+          : int.tryParse('${packet['file_size'] ?? 0}') ?? 0;
+      final pieceSize = packet['piece_size'] is int
+          ? packet['piece_size'] as int
+          : int.tryParse('${packet['piece_size'] ?? defaultPieceSize}') ?? defaultPieceSize;
+      final totalPieces = packet['total_pieces'] is int
+          ? packet['total_pieces'] as int
+          : (fileSize > 0 ? (fileSize / pieceSize).ceil() : 0);
+      final fileSha256 = (packet['file_sha256'] ?? '').toString();
+      final ownerHandle = (packet['owner_handle'] ?? 'Peer').toString();
+      final ownerClientId = (packet['owner_client_id'] ?? senderId).toString();
+      if (fileSize <= 0 || totalPieces <= 0) return true;
+
+      final added = RoomTorrent(
+        torrentId: torrentId,
+        fileName: fileName,
+        fileSize: fileSize,
+        pieceSize: pieceSize,
+        totalPieces: totalPieces,
+        fileSha256: fileSha256,
+        ownerHandle: ownerHandle,
+        ownerClientId: ownerClientId,
+        state: RoomTorrentState.available,
+      );
+      if (isSeeding && senderId.isNotEmpty) {
+        added.seederClientIds.add(senderId);
+      } else if (ownerClientId.isNotEmpty) {
+        added.seederClientIds.add(ownerClientId);
+      }
+
+      _byId[torrentId] = added;
+      _torrents.insert(0, added);
+      notifyListeners();
+      onTorrentAddedFromPeer?.call(added);
+      return true;
+    }
+
+    if (type == '_torrent_have') {
+      final torrent = _byId[torrentId];
+      if (torrent != null && senderId.isNotEmpty) {
+        final added = torrent.seederClientIds.add(senderId);
+        if (added) notifyListeners();
+      }
+      return true;
+    }
+
+    if (type == '_torrent_req') {
+      final torrent = _byId[torrentId];
+      if (torrent == null || _sendDirectPacket == null) return true;
+      final canServe = torrent.state == RoomTorrentState.seeding ||
+          torrent.state == RoomTorrentState.completed;
+      if (!canServe) return true;
+
+      final startIdx = packet['start_idx'] is int
+          ? packet['start_idx'] as int
+          : int.tryParse('${packet['start_idx'] ?? 0}') ?? 0;
+      final count = (packet['count'] is int
+              ? packet['count'] as int
+              : int.tryParse('${packet['count'] ?? 1}') ?? 1)
+          .clamp(1, 8);
+
+      for (int idx = startIdx; idx < min(torrent.totalPieces, startIdx + count); idx++) {
+        final slice = await _readPieceSlice(torrent, idx);
+        if (slice == null) break;
+        await _sendDirectPacket!({
+          'type': '_torrent_piece',
+          'torrent_id': torrentId,
+          'target_id': senderId,
+          'piece_idx': idx,
+          'total_pieces': torrent.totalPieces,
+          'file_bytes': slice,
+          'client_id': _localClientId,
+        });
+      }
+      return true;
+    }
+
+    if (type == '_torrent_piece') {
+      final torrent = _byId[torrentId];
+      if (torrent == null || torrent.state != RoomTorrentState.downloading) {
+        return true;
+      }
+
+      final pieceIdx = packet['piece_idx'] is int
+          ? packet['piece_idx'] as int
+          : int.tryParse('${packet['piece_idx'] ?? -1}') ?? -1;
+      if (pieceIdx < 0 || pieceIdx >= torrent.totalPieces) return true;
+
+      final rawBytes = packet['file_bytes'];
+      final Uint8List? sliceBytes = rawBytes is Uint8List
+          ? rawBytes
+          : (rawBytes is List ? Uint8List.fromList(rawBytes.cast<int>()) : null);
+      if (sliceBytes == null) return true;
+
+      final offset = pieceIdx * torrent.pieceSize;
+      final writer = _writerHandles[torrentId];
+      if (writer != null) {
+        final wrote = await writeRandomAccessSliceImpl(writer, offset, sliceBytes);
+        if (!wrote) {
+          torrent.state = RoomTorrentState.error;
+          torrent.errorMessage = 'Disk write failed';
+          notifyListeners();
+          return true;
+        }
+      } else {
+        torrent.inMemoryReceiveChunks[pieceIdx] = sliceBytes;
+      }
+
+      torrent.completedPieces.add(pieceIdx);
+      _inFlightPieces[torrentId]?.remove(pieceIdx);
+
+      if (torrent.completedPieces.length >= torrent.totalPieces) {
+        await _finalizeDownload(torrent);
+        return true;
+      }
+
+      final now = DateTime.now();
+      final last = _lastNotifyAt[torrentId];
+      if (last == null || now.difference(last).inMilliseconds >= 120) {
+        _lastNotifyAt[torrentId] = now;
+        notifyListeners();
+      }
+
+      final remainingInFlight = _inFlightPieces[torrentId]?.length ?? 0;
+      if (remainingInFlight == 0) {
+        await _requestNextWindow(torrent);
+      } else {
+        _armStallTimer(torrent);
+      }
+      return true;
+    }
+
+    return true;
+  }
+
+  Future<Uint8List?> _readPieceSlice(RoomTorrent torrent, int pieceIdx) async {
+    final offset = pieceIdx * torrent.pieceSize;
+    if (torrent.localPath != null &&
+        torrent.localPath!.isNotEmpty &&
+        !torrent.localPath!.startsWith('web-memory://')) {
+      final slice = await readFileSliceImpl(torrent.localPath!, offset, torrent.pieceSize);
+      if (slice != null) return slice;
+    }
+    final mem = torrent.inMemorySeedBytes;
+    if (mem != null && offset < mem.length) {
+      final end = min(offset + torrent.pieceSize, mem.length);
+      return Uint8List.sublistView(mem, offset, end);
+    }
+    return null;
+  }
+
+  Future<void> _finalizeDownload(RoomTorrent torrent) async {
+    _stallTimers.remove(torrent.torrentId)?.cancel();
+    _inFlightPieces.remove(torrent.torrentId);
+
+    final handle = _writerHandles.remove(torrent.torrentId);
+    if (handle != null) {
+      await closeRandomAccessWriterImpl(handle);
+    }
+
+    if (torrent.localPath != null && !torrent.localPath!.startsWith('web-memory://')) {
+      final actualHash = await computeFileSha256Impl(torrent.localPath!);
+      if (torrent.fileSha256.isNotEmpty &&
+          actualHash.isNotEmpty &&
+          actualHash != torrent.fileSha256) {
+        torrent.state = RoomTorrentState.error;
+        torrent.errorMessage = 'SHA-256 verification failed';
+        notifyListeners();
+        return;
+      }
+    } else if (torrent.inMemoryReceiveChunks.isNotEmpty) {
+      final builder = BytesBuilder(copy: false);
+      for (int i = 0; i < torrent.totalPieces; i++) {
+        final chunk = torrent.inMemoryReceiveChunks[i];
+        if (chunk != null) builder.add(chunk);
+      }
+      final fullBytes = builder.takeBytes();
+      final actualHash = sha256.convert(fullBytes).toString();
+      if (torrent.fileSha256.isNotEmpty && actualHash != torrent.fileSha256) {
+        torrent.state = RoomTorrentState.error;
+        torrent.errorMessage = 'SHA-256 verification failed';
+        notifyListeners();
+        return;
+      }
+      torrent.inMemorySeedBytes = fullBytes;
+      torrent.inMemoryReceiveChunks.clear();
+      torrent.localPath = await ChatLogic.saveReceivedFileBytes(torrent.fileName, fullBytes);
+    }
+
+    torrent.state = RoomTorrentState.completed;
+    torrent.seederClientIds.add(_localClientId);
+    notifyListeners();
+
+    if (hasBoundSession && _sendControlPacket != null) {
+      await _sendControlPacket!({
+        'type': '_torrent_have',
+        'torrent_id': torrent.torrentId,
+        'is_seeding': true,
+        'client_id': _localClientId,
+      });
+    }
+  }
+
+  Future<void> clearSession() async {
+    for (final timer in _stallTimers.values) {
+      timer.cancel();
+    }
+    _stallTimers.clear();
+    _inFlightPieces.clear();
+    _seederCursor.clear();
+    _lastNotifyAt.clear();
+    for (final handle in _writerHandles.values) {
+      await closeRandomAccessWriterImpl(handle);
+    }
+    _writerHandles.clear();
+    for (final t in _torrents) {
+      t.inMemoryReceiveChunks.clear();
+    }
+    _torrents.clear();
+    _byId.clear();
+    _roomPin = '';
+    _localClientId = '';
+    _myHandle = '';
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    for (final timer in _stallTimers.values) {
+      timer.cancel();
+    }
+    _stallTimers.clear();
+    for (final handle in _writerHandles.values) {
+      unawaited(closeRandomAccessWriterImpl(handle));
+    }
+    _writerHandles.clear();
+    super.dispose();
+  }
+}

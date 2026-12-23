@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'theme_engine.dart';
 import 'chat_logic.dart';
 import 'connection_screen.dart';
 import 'chat_screen.dart';
+import 'room_torrent_manager.dart';
+import 'torrents_screen.dart';
 import 'settings_screen.dart';
 import 'platform_io.dart';
 import 'test_harness.dart';
@@ -91,15 +94,27 @@ class MainTabShell extends StatefulWidget {
 
 class _MainTabShellState extends State<MainTabShell> {
   final GlobalKey<State<ConnectionScreen>> _connectionKey = GlobalKey();
+  final GlobalKey<ChatScreenState> _chatKey = GlobalKey();
+  final RoomTorrentManager _torrentManager = RoomTorrentManager();
   int _currentIndex = 0;
   String _activeHandle = "";
   String _activeRoomPin = "";
   bool _inActiveChatSession = false;
   String _activeRelayUrl = ChatLogic.defaultRelay;
 
+  @override
+  void dispose() {
+    _torrentManager.dispose();
+    super.dispose();
+  }
+
   Future<void> _startChatSession(String handle, String pin) async {
     final activeRelay = await ChatLogic.loadActiveRelay();
     if (!mounted) return;
+    if (_activeRoomPin != pin) {
+      await _torrentManager.clearSession();
+      if (!mounted) return;
+    }
     setState(() {
       _activeHandle = handle;
       _activeRoomPin = pin;
@@ -110,6 +125,7 @@ class _MainTabShellState extends State<MainTabShell> {
   }
 
   void _exitChatSession() {
+    unawaited(_torrentManager.clearSession());
     setState(() {
       _inActiveChatSession = false;
       _currentIndex = 0; // Switch to Connect tab
@@ -134,9 +150,12 @@ class _MainTabShellState extends State<MainTabShell> {
       ConnectionScreen(key: _connectionKey, onConnect: _startChatSession),
       _inActiveChatSession
           ? ChatScreen(
+              key: _chatKey,
               handle: _activeHandle,
               roomPin: _activeRoomPin,
               relayUrl: _activeRelayUrl,
+              torrentManager: _torrentManager,
+              onOpenTorrentsTab: () => _switchTab(2),
               onExit: _exitChatSession,
             )
           : Center(
@@ -161,6 +180,14 @@ class _MainTabShellState extends State<MainTabShell> {
                 ],
               ),
             ),
+      TorrentsScreen(
+        manager: _torrentManager,
+        activeRoomPin: _activeRoomPin,
+        inActiveSession: _inActiveChatSession,
+        onSeedAdded: (torrent) async {
+          _chatKey.currentState?.addLocalSeedMessage(torrent);
+        },
+      ),
       SettingsScreen(
         onSettingsChanged: () {
           dynamic state = _connectionKey.currentState;
@@ -182,45 +209,59 @@ class _MainTabShellState extends State<MainTabShell> {
         index: _currentIndex,
         children: pages,
       ),
-      bottomNavigationBar: Container(
-        height: 54,
-        decoration: BoxDecoration(
-          color: widget.activePalette.backgroundColor,
-          border: const Border(top: BorderSide(color: Color(0xFF161922), width: 1)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: _buildDockButton(
-                label: '[CONNECT]',
-                index: 0,
-                activeColor: widget.activePalette.primaryAccent,
-              ),
+      bottomNavigationBar: ListenableBuilder(
+        listenable: _torrentManager,
+        builder: (context, _) {
+          final torrentCount = _torrentManager.torrents.length;
+          final torrentsLabel = torrentCount > 0 ? '[TORRENTS ($torrentCount)]' : '[TORRENTS]';
+          return Container(
+            height: 54,
+            decoration: BoxDecoration(
+              color: widget.activePalette.backgroundColor,
+              border: const Border(top: BorderSide(color: Color(0xFF161922), width: 1)),
             ),
-            Expanded(
-              child: _buildDockButton(
-                label: '[CHAT]',
-                index: 1,
-                activeColor: widget.activePalette.primaryAccent,
-              ),
-            ),
-            Expanded(
-              child: _buildDockButton(
-                label: '[SETTINGS]',
-                index: 2,
-                activeColor: widget.activePalette.primaryAccent,
-              ),
-            ),
-            if (kTextTalkTestMode)
-              Expanded(
-                child: _buildDockButton(
-                  label: '[TEST]',
-                  index: 3,
-                  activeColor: const Color(0xFF9C27B0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _buildDockButton(
+                    label: '[CONNECT]',
+                    index: 0,
+                    activeColor: widget.activePalette.primaryAccent,
+                  ),
                 ),
-              ),
-          ],
-        ),
+                Expanded(
+                  child: _buildDockButton(
+                    label: '[CHAT]',
+                    index: 1,
+                    activeColor: widget.activePalette.primaryAccent,
+                  ),
+                ),
+                Expanded(
+                  child: _buildDockButton(
+                    label: torrentsLabel,
+                    index: 2,
+                    activeColor: widget.activePalette.primaryAccent,
+                  ),
+                ),
+                Expanded(
+                  child: _buildDockButton(
+                    label: '[SETTINGS]',
+                    index: 3,
+                    activeColor: widget.activePalette.primaryAccent,
+                  ),
+                ),
+                if (kTextTalkTestMode)
+                  Expanded(
+                    child: _buildDockButton(
+                      label: '[TEST]',
+                      index: 4,
+                      activeColor: const Color(0xFF9C27B0),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

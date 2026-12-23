@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -11,10 +12,12 @@ import 'package:text_talk_flutter/chat_logic.dart';
 import 'package:text_talk_flutter/chat_screen.dart';
 import 'package:text_talk_flutter/connection_screen.dart';
 import 'package:text_talk_flutter/p2p_socket_engine.dart';
+import 'package:text_talk_flutter/room_torrent_manager.dart';
 import 'package:text_talk_flutter/rtc_p2p_engine.dart';
 import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/swarm_tracker_engine.dart';
 import 'package:text_talk_flutter/swarm_ws.dart';
+import 'package:text_talk_flutter/torrents_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
 void main() {
@@ -24,6 +27,7 @@ void main() {
     expect(find.byType(SvgPicture), findsWidgets);
     expect(find.text('[CONNECT]'), findsOneWidget);
     expect(find.text('[CHAT]'), findsOneWidget);
+    expect(find.text('[TORRENTS]'), findsOneWidget);
     expect(find.text('[SETTINGS]'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -901,6 +905,126 @@ void main() {
     expect(find.textContaining('Torrent Swarm (Default - WebTorrent + LAN)'), findsOneWidget);
     expect(find.textContaining('Torrent Swarm (All wss:// Trackers - Default)'), findsOneWidget);
     expect(find.text('Scan Trackers & Relays'), findsOneWidget);
+  });
+
+  test('RoomTorrentManager seeds multi-chunk disk file, transfers via pull window, and verifies SHA-256', () async {
+    final tempDir = Directory.systemTemp.createTempSync('tt_torrent_test_');
+    final sourceFile = File('${tempDir.path}/big_archive.7z');
+    final destFile = File('${tempDir.path}/downloaded_big_archive.7z');
+    final managerA = RoomTorrentManager();
+    final managerB = RoomTorrentManager();
+
+    try {
+      // 300 KB deterministic payload -> 5 pieces at 64 KB each (>1 download window of 4).
+      final sourceBytes = Uint8List.fromList(
+        List<int>.generate(300 * 1024, (i) => (i * 13 + 7) & 0xFF),
+      );
+      await sourceFile.writeAsBytes(sourceBytes, flush: true);
+
+      Future<bool> deliverToB(Map<String, dynamic> pkt) async {
+        return managerB.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+      }
+
+      Future<bool> deliverToA(Map<String, dynamic> pkt) async {
+        return managerA.handleIncomingPacket(Map<String, dynamic>.from(pkt));
+      }
+
+      managerA.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'seed_a',
+        myHandle: 'Alice',
+        sendDirectPacket: deliverToB,
+        sendControlPacket: deliverToB,
+      );
+      managerB.bindSession(
+        roomPin: 'familyline:121231',
+        localClientId: 'leech_b',
+        myHandle: 'Bob',
+        sendDirectPacket: deliverToA,
+        sendControlPacket: deliverToA,
+      );
+
+      final seeded = await managerA.createLocalSeed(
+        fileName: 'big_archive.7z',
+        filePath: sourceFile.path,
+      );
+
+      expect(seeded, isNotNull);
+      expect(seeded!.state, RoomTorrentState.seeding);
+      expect(seeded.totalPieces, 5);
+      expect(managerB.torrents.length, 1);
+      final remoteTorrent = managerB.torrents.first;
+      expect(remoteTorrent.state, RoomTorrentState.available);
+      expect(remoteTorrent.fileName, 'big_archive.7z');
+
+      await managerB.startDownload(
+        remoteTorrent.torrentId,
+        targetPathOverride: destFile.path,
+      );
+      for (int i = 0; i < 40; i++) {
+        if (remoteTorrent.state == RoomTorrentState.completed) break;
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+
+      expect(remoteTorrent.state, RoomTorrentState.completed);
+      expect(remoteTorrent.completedPieces.length, 5);
+      expect(remoteTorrent.seederClientIds, containsAll(['seed_a', 'leech_b']));
+      expect(seeded.seederClientIds, contains('leech_b'));
+      expect(await destFile.readAsBytes(), sourceBytes);
+    } finally {
+      await managerA.clearSession();
+      await managerB.clearSession();
+      managerA.dispose();
+      managerB.dispose();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
+
+  testWidgets('TorrentsScreen displays loaded room torrents and Download controls', (WidgetTester tester) async {
+    final manager = RoomTorrentManager();
+    manager.bindSession(
+      roomPin: 'familyline:121231',
+      localClientId: 'client_me',
+      myHandle: 'Alex',
+      sendDirectPacket: (_) async => true,
+      sendControlPacket: (_) async => true,
+    );
+
+    await manager.handleIncomingPacket({
+      'type': '_torrent_announce',
+      'torrent_id': '0123456789abcdef0123456789abcdef01234567',
+      'file_name': 'vacation_4k.mp4',
+      'file_size': 52428800,
+      'piece_size': 65536,
+      'total_pieces': 800,
+      'file_sha256': 'deadbeef',
+      'owner_handle': 'Alice',
+      'owner_client_id': 'client_alice',
+      'is_seeding': true,
+      'client_id': 'client_alice',
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TorrentsScreen(
+          manager: manager,
+          activeRoomPin: 'familyline:121231',
+          inActiveSession: true,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('ROOM TORRENT SWARM'), findsOneWidget);
+    expect(find.text('vacation_4k.mp4'), findsOneWidget);
+    expect(find.text('Download'), findsOneWidget);
+    expect(find.text('Magnet'), findsOneWidget);
+    expect(find.textContaining('50.00 MB'), findsOneWidget);
+
+    await manager.clearSession();
+    manager.dispose();
   });
 }
 

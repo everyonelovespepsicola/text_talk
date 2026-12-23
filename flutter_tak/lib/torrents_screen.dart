@@ -1,0 +1,403 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'chat_logic.dart';
+import 'room_torrent_manager.dart';
+
+/// Displays and controls all loaded P2P file torrents inside the active chat room.
+class TorrentsScreen extends StatelessWidget {
+  final RoomTorrentManager manager;
+  final String activeRoomPin;
+  final bool inActiveSession;
+  final Future<void> Function(RoomTorrent torrent)? onSeedAdded;
+
+  const TorrentsScreen({
+    super.key,
+    required this.manager,
+    required this.activeRoomPin,
+    required this.inActiveSession,
+    this.onSeedAdded,
+  });
+
+  Future<void> _pickAndSeedFile(BuildContext context) async {
+    if (!inActiveSession || !manager.hasBoundSession) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Join a chat room first to seed files into the swarm.')),
+      );
+      return;
+    }
+    try {
+      final result = await FilePicker.platform.pickFiles(withData: kIsWeb);
+      if (result == null || result.files.isEmpty) return;
+      final picked = result.files.single;
+      final torrent = await manager.createLocalSeed(
+        fileName: picked.name,
+        fileSize: picked.size,
+        filePath: kIsWeb ? null : picked.path,
+        bytes: picked.bytes,
+      );
+      if (!context.mounted) return;
+      if (torrent == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not read file for seeding.')),
+        );
+        return;
+      }
+      await onSeedAdded?.call(torrent);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '🧲 Seeding "${torrent.fileName}" (${RoomTorrent.formatBytes(torrent.fileSize)})',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Seed error: $e')),
+      );
+    }
+  }
+
+  Color _stateColor(RoomTorrentState state) {
+    switch (state) {
+      case RoomTorrentState.seeding:
+        return const Color(0xFF00FF66);
+      case RoomTorrentState.completed:
+        return const Color(0xFF4CAF50);
+      case RoomTorrentState.downloading:
+        return const Color(0xFF4DEAEA);
+      case RoomTorrentState.paused:
+        return const Color(0xFFFFB74D);
+      case RoomTorrentState.available:
+        return const Color(0xFF2196F3);
+      case RoomTorrentState.error:
+        return const Color(0xFFFF5252);
+    }
+  }
+
+  String _stateLabel(RoomTorrentState state) {
+    switch (state) {
+      case RoomTorrentState.seeding:
+        return 'SEEDING';
+      case RoomTorrentState.completed:
+        return 'COMPLETED + SEEDING';
+      case RoomTorrentState.downloading:
+        return 'DOWNLOADING';
+      case RoomTorrentState.paused:
+        return 'PAUSED';
+      case RoomTorrentState.available:
+        return 'AVAILABLE';
+      case RoomTorrentState.error:
+        return 'ERROR';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0B0C10),
+      body: SafeArea(
+        child: ListenableBuilder(
+          listenable: manager,
+          builder: (context, _) {
+            final items = manager.torrents;
+            final seedingCount = items
+                .where((t) =>
+                    t.state == RoomTorrentState.seeding ||
+                    t.state == RoomTorrentState.completed)
+                .length;
+            final downloadingCount =
+                items.where((t) => t.state == RoomTorrentState.downloading).length;
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'ROOM TORRENT SWARM',
+                              style: TextStyle(
+                                color: Color(0xFF4DEAEA),
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'On-demand P2P file magnets shared inside the current room',
+                              style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF2196F3),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        ),
+                        onPressed: inActiveSession ? () => _pickAndSeedFile(context) : null,
+                        icon: const Icon(Icons.upload_file, size: 16),
+                        label: const Text(
+                          'Seed File',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141A28),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          inActiveSession
+                              ? 'Room: ${ChatLogic.formatRoomDisplay(activeRoomPin)}'
+                              : 'Not connected to a room',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'Loaded: ${items.length}  •  Seed: $seedingCount  •  DL: $downloadingCount',
+                        style: const TextStyle(
+                          color: Color(0xFF4DEAEA),
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                Expanded(
+                  child: items.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24.0),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.cloud_download_outlined,
+                                  size: 56,
+                                  color: Color(0xFF3A4A60),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  inActiveSession
+                                      ? 'No room torrents loaded yet'
+                                      : 'Join a room to load or seed file torrents',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Tap "Seed File" above for any file, or attach files over 10 MB in Chat to publish a clickable magnet card instead of auto-sending.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: Color(0xFF708090), fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          itemCount: items.length,
+                          itemBuilder: (ctx, idx) {
+                            final t = items[idx];
+                            final badgeColor = _stateColor(t.state);
+                            final pct = (t.progress * 100).toInt();
+
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF12141F),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: badgeColor.withAlpha(80),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          t.fileName,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: badgeColor.withAlpha(36),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          _stateLabel(t.state),
+                                          style: TextStyle(
+                                            color: badgeColor,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    '${RoomTorrent.formatBytes(t.fileSize)}  •  From: ${t.ownerHandle}  •  Seeders: ${t.seederClientIds.length}  •  btih:${t.shortHash}',
+                                    style: const TextStyle(color: Color(0xFF90A0B0), fontSize: 11),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: t.progress,
+                                      minHeight: 6,
+                                      backgroundColor: const Color(0xFF0A0C12),
+                                      valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        '$pct%  (${t.completedPieces.length}/${t.totalPieces} pieces)',
+                                        style: const TextStyle(color: Color(0xFFB0C0D0), fontSize: 11),
+                                      ),
+                                      if (t.errorMessage != null)
+                                        Text(
+                                          t.errorMessage!,
+                                          style: const TextStyle(color: Color(0xFFFF5252), fontSize: 11),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      if (t.state == RoomTorrentState.available ||
+                                          t.state == RoomTorrentState.paused ||
+                                          t.state == RoomTorrentState.error)
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: const Color(0xFF4CAF50),
+                                            foregroundColor: Colors.white,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          ),
+                                          onPressed: () => manager.startDownload(t.torrentId),
+                                          icon: const Icon(Icons.download, size: 15),
+                                          label: Text(
+                                            t.state == RoomTorrentState.paused ? 'Resume' : 'Download',
+                                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      if (t.state == RoomTorrentState.downloading)
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: const Color(0xFFFF9800),
+                                            foregroundColor: Colors.white,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          ),
+                                          onPressed: () => manager.pauseDownload(t.torrentId),
+                                          icon: const Icon(Icons.pause, size: 15),
+                                          label: const Text(
+                                            'Pause',
+                                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      if ((t.state == RoomTorrentState.completed ||
+                                              t.state == RoomTorrentState.seeding) &&
+                                          (t.localPath?.isNotEmpty ?? false) &&
+                                          !t.localPath!.startsWith('web-memory://'))
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: const Color(0xFF2196F3),
+                                            foregroundColor: Colors.white,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          ),
+                                          onPressed: () => ChatLogic.openFileInExplorer(t.localPath!),
+                                          icon: const Icon(Icons.folder_open, size: 15),
+                                          label: const Text(
+                                            'Open Folder',
+                                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: const Color(0xFF4DEAEA),
+                                          side: const BorderSide(color: Color(0xFF2C3A4F)),
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                        ),
+                                        onPressed: () {
+                                          Clipboard.setData(ClipboardData(text: t.buildMagnetUri()));
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            SnackBar(content: Text('🧲 Magnet copied for ${t.fileName}')),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.link, size: 14),
+                                        label: const Text('Magnet', style: TextStyle(fontSize: 11)),
+                                      ),
+                                      OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: const Color(0xFFFF7043),
+                                          side: const BorderSide(color: Color(0xFF4A2A2A)),
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                        ),
+                                        onPressed: () => manager.removeTorrent(t.torrentId),
+                                        child: const Text('Remove', style: TextStyle(fontSize: 11)),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}

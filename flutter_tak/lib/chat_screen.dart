@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'chat_logic.dart';
 import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
+import 'room_torrent_manager.dart';
 import 'swarm_tracker_engine.dart';
 import 'platform_io.dart';
 
@@ -21,6 +23,7 @@ class ChatMessage {
   final bool isFile;
   final String? fileName;
   String? filePath;
+  final String? torrentId;
   final DateTime timestamp;
   MessageStatus status;
 
@@ -33,6 +36,7 @@ class ChatMessage {
     this.isFile = false,
     this.fileName,
     this.filePath,
+    this.torrentId,
     this.status = MessageStatus.delivered,
     DateTime? timestamp,
   })  : id = id ?? "msg_${DateTime.now().microsecondsSinceEpoch}",
@@ -48,6 +52,8 @@ class ChatScreen extends StatefulWidget {
   final P2pSocketEngine? socketEngineOverride;
   final RtcP2pEngine? rtcEngineOverride;
   final String? localClientIdOverride;
+  final RoomTorrentManager? torrentManager;
+  final VoidCallback? onOpenTorrentsTab;
 
   const ChatScreen({
     Key? key,
@@ -59,6 +65,8 @@ class ChatScreen extends StatefulWidget {
     this.socketEngineOverride,
     this.rtcEngineOverride,
     this.localClientIdOverride,
+    this.torrentManager,
+    this.onOpenTorrentsTab,
   }) : super(key: key);
 
   @override
@@ -80,6 +88,8 @@ class ChatScreenState extends State<ChatScreen> {
   late final P2pSocketEngine _p2pSocketEngine;
   late final bool _ownsSocketEngine;
   late final bool _ownsRtcEngine;
+  late final RoomTorrentManager _torrentManager;
+  late final bool _ownsTorrentManager;
   RtcP2pEngine? _rtcP2pEngine;
   SwarmTrackerEngine? _swarmTrackerEngine;
   bool _useSwarmTrackers = true;
@@ -155,7 +165,28 @@ class ChatScreenState extends State<ChatScreen> {
     super.initState();
     _ownsSocketEngine = widget.socketEngineOverride == null;
     _ownsRtcEngine = widget.rtcEngineOverride == null;
+    _ownsTorrentManager = widget.torrentManager == null;
+    _torrentManager = widget.torrentManager ?? RoomTorrentManager();
     _p2pSocketEngine = widget.socketEngineOverride ?? P2pSocketEngine();
+    _torrentManager.bindSession(
+      roomPin: widget.roomPin,
+      localClientId: _effectiveClientId,
+      myHandle: widget.handle,
+      sendDirectPacket: _sendDirectAll,
+      sendControlPacket: (pkt) => _sendDirectOrCloud(pkt, alwaysIncludeCloud: false),
+      onPeerTorrentAdded: (torrent) {
+        if (!mounted) return;
+        _addMessage(ChatMessage(
+          sender: torrent.ownerHandle,
+          senderClientId: torrent.ownerClientId,
+          text: '🧲 Shared File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})',
+          isMe: false,
+          isFile: true,
+          fileName: torrent.fileName,
+          torrentId: torrent.torrentId,
+        ));
+      },
+    );
     if (widget.enableNetwork) {
       _initSocketEngine();
     } else {
@@ -343,6 +374,7 @@ class ChatScreenState extends State<ChatScreen> {
 
     if (hasLanConnectedPeers) {
       _sendFeedHave();
+      _torrentManager.broadcastLoadedTorrents();
     }
 
     _wasLanGateway = nowGateway;
@@ -440,6 +472,7 @@ class ChatScreenState extends State<ChatScreen> {
         _rtcObservedBridgedPeerIds.clear();
       } else {
         _sendFeedHave();
+        _torrentManager.broadcastLoadedTorrents();
       }
       _broadcastGatewayState();
       _refreshConnectionStatusText();
@@ -601,6 +634,27 @@ class ChatScreenState extends State<ChatScreen> {
 
     // Never process packets originated by this client instance (prevents LAN mesh self-echo).
     if (senderClientId.isNotEmpty && senderClientId == _effectiveClientId) {
+      return;
+    }
+
+    if (type.startsWith('_torrent_')) {
+      final targetId = (packet['target_id'] ?? '').toString();
+      if (_isLanGateway && (targetId.isEmpty || targetId != _effectiveClientId)) {
+        if (source == 'lan') {
+          if (_p2pSocketEngine.activePeerCount > 1) {
+            unawaited(_p2pSocketEngine.sendSocketData(packet));
+          }
+          if (_rtcP2pEngine?.isConnected ?? false) {
+            unawaited(_rtcP2pEngine!.sendPacket(packet));
+          }
+          if (widget.enableNetwork && type != '_torrent_piece' && _hasCloudOnlyPeers) {
+            unawaited(ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet));
+          }
+        } else if ((source == 'rtc' || source == 'cloud') && _p2pSocketEngine.isDirectConnected) {
+          unawaited(_p2pSocketEngine.sendSocketData(packet));
+        }
+      }
+      await _torrentManager.handleIncomingPacket(packet);
       return;
     }
 
@@ -1104,13 +1158,51 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void addLocalSeedMessage(RoomTorrent torrent) {
+    if (!mounted) return;
+    _addMessage(ChatMessage(
+      sender: widget.handle,
+      senderClientId: _effectiveClientId,
+      text: '🧲 Seeding File Torrent: ${torrent.fileName} (${RoomTorrent.formatBytes(torrent.fileSize)})',
+      isMe: true,
+      isFile: true,
+      fileName: torrent.fileName,
+      filePath: torrent.localPath,
+      torrentId: torrent.torrentId,
+      status: MessageStatus.sent,
+    ));
+  }
+
   Future<void> _pickAndSendFile() async {
     try {
-      final result = await FilePicker.platform.pickFiles(withData: true);
+      final result = await FilePicker.platform.pickFiles(withData: kIsWeb);
       if (result != null && result.files.single.name.isNotEmpty) {
         final file = result.files.single;
         final fileName = file.name;
         final fileSize = file.size;
+
+        // Large files (> 10 MB) publish as on-demand disk-backed Room Torrents instead of loading into RAM.
+        if (fileSize > RoomTorrentManager.autoTorrentThresholdBytes) {
+          final torrent = await _torrentManager.createLocalSeed(
+            fileName: fileName,
+            fileSize: fileSize,
+            filePath: kIsWeb ? null : file.path,
+            bytes: file.bytes,
+          );
+          if (!mounted) return;
+          if (torrent != null) {
+            addLocalSeedMessage(torrent);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '🧲 "${torrent.fileName}" added to [TORRENTS] (${RoomTorrent.formatBytes(torrent.fileSize)}). Peers can download on demand!',
+                ),
+              ),
+            );
+            return;
+          }
+        }
+
         Uint8List? fileBytes = file.bytes;
         if (fileBytes == null && file.path != null) {
           fileBytes = await readFileBytesFromPathImpl(file.path!);
@@ -1348,6 +1440,9 @@ class ChatScreenState extends State<ChatScreen> {
     _rtcMsgSub?.cancel();
     _swarmStatusSub?.cancel();
     unawaited(_swarmTrackerEngine?.dispose());
+    if (_ownsTorrentManager) {
+      _torrentManager.dispose();
+    }
     if (_ownsRtcEngine) {
       _rtcP2pEngine?.dispose();
     }
@@ -1503,11 +1598,40 @@ class ChatScreenState extends State<ChatScreen> {
                     senderClientId: msg.senderClientId,
                   );
                   final canOpenFile = msg.isFile && (msg.filePath?.isNotEmpty ?? false);
+                  final linkedTorrent = msg.torrentId != null
+                      ? _torrentManager.getById(msg.torrentId!)
+                      : null;
 
                   return Align(
                     alignment: msg.isMe ? Alignment.centerRight : Alignment.centerLeft,
                     child: GestureDetector(
-                      onTap: canOpenFile ? () => _openFileMessage(msg) : null,
+                      onTap: () {
+                        if (linkedTorrent != null) {
+                          if (linkedTorrent.state == RoomTorrentState.available ||
+                              linkedTorrent.state == RoomTorrentState.paused ||
+                              linkedTorrent.state == RoomTorrentState.error) {
+                            unawaited(_torrentManager.startDownload(linkedTorrent.torrentId));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('⬇️ Downloading ${linkedTorrent.fileName} — see [TORRENTS] tab'),
+                              ),
+                            );
+                          } else if (linkedTorrent.state == RoomTorrentState.completed ||
+                              linkedTorrent.state == RoomTorrentState.seeding) {
+                            if (linkedTorrent.localPath?.isNotEmpty ?? false) {
+                              unawaited(ChatLogic.openFileInExplorer(linkedTorrent.localPath!));
+                            } else {
+                              widget.onOpenTorrentsTab?.call();
+                            }
+                          } else {
+                            widget.onOpenTorrentsTab?.call();
+                          }
+                          return;
+                        }
+                        if (canOpenFile) {
+                          _openFileMessage(msg);
+                        }
+                      },
                       child: Container(
                         constraints: BoxConstraints(
                           maxWidth: MediaQuery.of(context).size.width * 0.75,
@@ -1562,7 +1686,38 @@ class ChatScreenState extends State<ChatScreen> {
                                 ],
                               ],
                             ),
-                            if (canOpenFile) ...[
+                            if (linkedTorrent != null) ...[
+                              const SizedBox(height: 4),
+                              ListenableBuilder(
+                                listenable: _torrentManager,
+                                builder: (context, _) => Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      linkedTorrent.state == RoomTorrentState.available ||
+                                              linkedTorrent.state == RoomTorrentState.paused
+                                          ? Icons.download
+                                          : Icons.hub,
+                                      size: 13,
+                                      color: const Color(0xFF4DEAEA),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      linkedTorrent.state == RoomTorrentState.available
+                                          ? 'Tap to Download • [TORRENTS]'
+                                          : (linkedTorrent.state == RoomTorrentState.downloading
+                                              ? 'Downloading ${(linkedTorrent.progress * 100).toInt()}% • Tap for [TORRENTS]'
+                                              : 'Open in Folder / [TORRENTS]'),
+                                      style: const TextStyle(
+                                        color: Color(0xFF4DEAEA),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ] else if (canOpenFile) ...[
                               const SizedBox(height: 4),
                               const Row(
                                 mainAxisSize: MainAxisSize.min,
