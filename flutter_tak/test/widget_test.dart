@@ -1159,6 +1159,26 @@ void main() {
       }
     }
   });
+
+  testWidgets('ChatScreen paperclip offers both Send File and Send Folder options', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          handle: 'Alex',
+          roomPin: 'familyline:121231',
+          onExit: () {},
+          enableNetwork: false,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.attach_file));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Send File'), findsOneWidget);
+    expect(find.text('Send Folder (Torrent Swarm)'), findsOneWidget);
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

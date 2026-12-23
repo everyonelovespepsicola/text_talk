@@ -75,7 +75,9 @@ class TorrentsScreen extends StatelessWidget {
       return;
     }
     try {
-      final dirPath = await FilePicker.platform.getDirectoryPath();
+      final dirPath = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Select Folder to Seed',
+      );
       if (dirPath == null || dirPath.trim().isEmpty) return;
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

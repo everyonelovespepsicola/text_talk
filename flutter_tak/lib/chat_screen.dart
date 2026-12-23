@@ -1161,6 +1161,85 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _showAttachmentPickerMenu() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141824),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.insert_drive_file, color: Color(0xFF2196F3)),
+                title: const Text('Send File', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                subtitle: const Text('Direct P2P (<= 10 MB) or Room Torrent (> 10 MB)', style: TextStyle(color: Color(0xFF8090A0), fontSize: 12)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_pickAndSendFile());
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.create_new_folder, color: Color(0xFF00BFA5)),
+                title: const Text('Send Folder (Torrent Swarm)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                subtitle: const Text('Seed full subfolder tree on demand for the room', style: TextStyle(color: Color(0xFF8090A0), fontSize: 12)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_pickAndSendFolder());
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndSendFolder() async {
+    if (kIsWeb) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Folder torrent seeding is supported on Windows and Android.')),
+      );
+      return;
+    }
+    try {
+      final dirPath = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Select Folder to Seed',
+      );
+      if (dirPath == null || dirPath.trim().isEmpty) return;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('📁 Scanning & hashing folder files...')),
+      );
+      final torrent = await _torrentManager.createLocalFolderSeed(dirPath: dirPath);
+      if (!mounted) return;
+      if (torrent == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Folder had no readable files (or access was denied).')),
+        );
+        return;
+      }
+      addLocalSeedMessage(torrent);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '📁 Seeding "${torrent.fileName}/" (${torrent.fileCount} files • ${RoomTorrent.formatBytes(torrent.fileSize)})',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Folder seed error: $e')),
+      );
+    }
+  }
+
   void addLocalSeedMessage(RoomTorrent torrent) {
     if (!mounted) return;
     final label = torrent.isFolder
@@ -1788,8 +1867,8 @@ class ChatScreenState extends State<ChatScreen> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.attach_file, color: Color(0xFF2196F3)),
-                    onPressed: _pickAndSendFile,
-                    tooltip: 'Send Encrypted File',
+                    onPressed: _showAttachmentPickerMenu,
+                    tooltip: 'Send File or Folder',
                   ),
                   Expanded(
                     child: TextField(
