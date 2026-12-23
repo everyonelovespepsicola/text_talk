@@ -158,7 +158,7 @@ class RoomTorrent {
 /// multi-seeder swarming over LAN TCP / WebRTC DataChannels, and SHA-256 verification.
 class RoomTorrentManager extends ChangeNotifier {
   static const int defaultPieceSize = 65536; // 64 KB raw binary pieces
-  static const int autoTorrentThresholdBytes = 10 * 1024 * 1024; // 10 MB
+  static const int autoTorrentThresholdBytes = 0; // Torrent every file & folder regardless of size
   static const int downloadWindowSize = 4;
 
   final List<RoomTorrent> _torrents = [];

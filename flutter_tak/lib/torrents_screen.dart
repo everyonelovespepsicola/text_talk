@@ -293,7 +293,7 @@ class TorrentsScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 6),
                                 const Text(
-                                  'Tap "Seed File" above for any file, or attach files over 10 MB in Chat to publish a clickable magnet card instead of auto-sending.',
+                                  'Tap "Seed File" / "Seed Folder" above, or attach any file or folder in Chat to publish a clickable Room Torrent card.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: Color(0xFF708090), fontSize: 12),
                                 ),

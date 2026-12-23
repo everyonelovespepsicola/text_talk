@@ -1477,6 +1477,45 @@ void main() {
     expect(find.textContaining('21116'), findsNothing);
     expect(find.textContaining('Server Public Key'), findsNothing);
   });
+
+  test('Every file size including tiny files uses RoomTorrentManager uniformly', () async {
+    expect(RoomTorrentManager.autoTorrentThresholdBytes, 0);
+
+    final tinyBytes = Uint8List.fromList(utf8.encode('hello world!'));
+    final peerManager = RoomTorrentManager(candidateRootsOverride: const []);
+    final seederManager = RoomTorrentManager(candidateRootsOverride: const []);
+
+    seederManager.bindSession(
+      roomPin: 'tiny:999',
+      localClientId: 'seeder_1',
+      myHandle: 'Seeder',
+      sendDirectPacket: (pkt) async => peerManager.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) async => peerManager.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+    peerManager.bindSession(
+      roomPin: 'tiny:999',
+      localClientId: 'peer_1',
+      myHandle: 'Peer',
+      sendDirectPacket: (pkt) async => seederManager.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) async => seederManager.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+
+    final torrent = await seederManager.createLocalSeed(
+      fileName: 'note.txt',
+      fileSize: tinyBytes.length,
+      bytes: tinyBytes,
+    );
+    expect(torrent, isNotNull);
+    expect(torrent!.totalPieces, 1);
+    expect(peerManager.torrents.length, 1);
+    expect(peerManager.torrents.first.fileName, 'note.txt');
+    expect(peerManager.torrents.first.fileSize, tinyBytes.length);
+
+    await seederManager.clearSession();
+    await peerManager.clearSession();
+    seederManager.dispose();
+    peerManager.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -10,7 +9,6 @@ import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
 import 'room_torrent_manager.dart';
 import 'swarm_tracker_engine.dart';
-import 'platform_io.dart';
 import 'theme_engine.dart';
 
 enum MessageStatus { sending, sent, delivered, failed }
@@ -103,7 +101,6 @@ class ChatScreenState extends State<ChatScreen> {
   final Map<String, ChatMessage> _incomingMsgMap = {};
   final Map<String, Timer> _chunkStallTimers = {};
   final Map<String, int> _chunkNackAttempts = {};
-  final Map<String, Map<int, Map<String, dynamic>>> _recentSentFileChunks = {};
   final Set<String> _lanPeerClientIds = {};
   final Set<String> _cloudPeerClientIds = {};
   final Set<String> _gatewayRemotePeerIds = {};
@@ -148,13 +145,6 @@ class ChatScreenState extends State<ChatScreen> {
       'client_id': _effectiveClientId,
       'feeds': summary,
     }));
-  }
-
-  void _cacheSentChunk(String fileId, int idx, Map<String, dynamic> pkt) {
-    if (!_recentSentFileChunks.containsKey(fileId) && _recentSentFileChunks.length >= 2) {
-      _recentSentFileChunks.remove(_recentSentFileChunks.keys.first);
-    }
-    _recentSentFileChunks.putIfAbsent(fileId, () => {})[idx] = pkt;
   }
 
   bool _showEmojiBar = false;
@@ -284,15 +274,6 @@ class ChatScreenState extends State<ChatScreen> {
       }
     }
     return sentAny;
-  }
-
-  Future<bool> Function(Map<String, dynamic> packet)? _getActiveDirectSender() {
-    final hasLan = _p2pSocketEngine.isDirectConnected;
-    final hasRtc = _isLanGateway && (_rtcP2pEngine?.isConnected ?? false);
-    if (!hasLan && !hasRtc) return null;
-    if (hasLan && hasRtc) return _sendDirectAll;
-    if (hasLan) return _p2pSocketEngine.sendSocketData;
-    return _rtcP2pEngine!.sendPacket;
   }
 
   Future<bool> _sendDirectOrCloud(
@@ -952,21 +933,6 @@ class ChatScreenState extends State<ChatScreen> {
       if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
         unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
       }
-    } else if (type == 'file_nack') {
-      final fileId = (packet['file_id'] ?? '').toString();
-      final rawMissing = packet['missing_indices'];
-      final cachedChunks = _recentSentFileChunks[fileId];
-      if (fileId.isNotEmpty && rawMissing is List && cachedChunks != null) {
-        for (final item in rawMissing.take(12)) {
-          final idx = item is int ? item : int.tryParse('$item');
-          if (idx == null) continue;
-          final chunkPacket = cachedChunks[idx];
-          if (chunkPacket != null) {
-            await _sendDirectOrCloud(chunkPacket);
-            await Future.delayed(const Duration(milliseconds: 120));
-          }
-        }
-      }
     } else if (type == 'file_chunk') {
       final fileId = packet['file_id'] ?? '';
       final name = ChatLogic.sanitizeFileName((packet['file_name'] ?? 'attachment.dat').toString());
@@ -1198,7 +1164,7 @@ class ChatScreenState extends State<ChatScreen> {
               ListTile(
                 leading: const Icon(Icons.insert_drive_file, color: Color(0xFF2196F3)),
                 title: const Text('Send File', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                subtitle: const Text('Direct P2P (<= 10 MB) or Room Torrent (> 10 MB)', style: TextStyle(color: Color(0xFF8090A0), fontSize: 12)),
+                subtitle: const Text('Publish any size file as a clickable Room Torrent', style: TextStyle(color: Color(0xFF8090A0), fontSize: 12)),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   unawaited(_pickAndSendFile());
@@ -1285,192 +1251,34 @@ class ChatScreenState extends State<ChatScreen> {
       final result = await FilePicker.platform.pickFiles(withData: kIsWeb);
       if (result != null && result.files.single.name.isNotEmpty) {
         final file = result.files.single;
-        final fileName = file.name;
-        final fileSize = file.size;
-
-        // Large files (> 10 MB) publish as on-demand disk-backed Room Torrents instead of loading into RAM.
-        if (fileSize > RoomTorrentManager.autoTorrentThresholdBytes) {
-          final torrent = await _torrentManager.createLocalSeed(
-            fileName: fileName,
-            fileSize: fileSize,
-            filePath: kIsWeb ? null : file.path,
-            bytes: file.bytes,
+        final torrent = await _torrentManager.createLocalSeed(
+          fileName: file.name,
+          fileSize: file.size,
+          filePath: kIsWeb ? null : file.path,
+          bytes: file.bytes,
+        );
+        if (!mounted) return;
+        if (torrent == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not read file for torrent seeding.')),
           );
-          if (!mounted) return;
-          if (torrent != null) {
-            addLocalSeedMessage(torrent);
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  '🧲 "${torrent.fileName}" added to [TORRENTS] (${RoomTorrent.formatBytes(torrent.fileSize)}). Peers can download on demand!',
-                ),
-              ),
-            );
-            return;
-          }
-        }
-
-        Uint8List? fileBytes = file.bytes;
-        if (fileBytes == null && file.path != null) {
-          fileBytes = await readFileBytesFromPathImpl(file.path!);
-        }
-
-        if (fileBytes == null || fileBytes.isEmpty) return;
-
-        final sentAt = DateTime.now();
-        final fileId = "file_${sentAt.millisecondsSinceEpoch}";
-        final safeName = ChatLogic.sanitizeFileName(fileName);
-        final txMsg = ChatMessage(
-          sender: widget.handle,
-          text: "📤 Initiating File Transfer ($safeName - ${(fileSize / 1024).toStringAsFixed(1)} KB)...",
-          isMe: true,
-          isFile: true,
-          fileName: safeName,
-          filePath: file.path,
-          timestamp: sentAt,
-        );
-        _addMessage(txMsg);
-
-        final binaryFilePacket = {
-          "type": "file",
-          "sender": widget.handle,
-          "file_id": fileId,
-          "file_name": safeName,
-          "file_bytes": fileBytes,
-          "timestamp": sentAt.millisecondsSinceEpoch,
-          "client_id": _effectiveClientId,
-        };
-
-        final offerPacket = ChatLogic.buildFileOfferPacket(
-          sender: widget.handle,
-          fileName: safeName,
-          fileSize: fileSize,
-          fileId: fileId,
-          p2pCandidates: _p2pSocketEngine.getLocalCandidates(),
-        );
-        offerPacket['client_id'] = _effectiveClientId;
-
-        if (!_hasAnyDirectP2p || (_isLanGateway && _hasCloudOnlyPeers)) {
-          if (mounted) {
-            setState(() {
-              txMsg.text = "📡 Punching Direct P2P / WebRTC route ($safeName)...";
-            });
-          }
-          await _sendDirectOrCloud(offerPacket, alwaysIncludeCloud: _isLanGateway);
-          if (_isLanGateway) {
-            for (final peerId in _cloudPeerClientIds) {
-              if (!_activeLanPeerIds.contains(peerId)) {
-                unawaited(_rtcP2pEngine?.ensureConnections(peerId));
-              }
-            }
-          }
-
-          // Give peers up to 3.0s to establish LAN TCP or WebRTC UDP hole-punch.
-          for (int i = 0; i < 30; i++) {
-            await Future.delayed(const Duration(milliseconds: 100));
-            if ((_hasAnyDirectP2p && !_hasCloudOnlyPeers) || !mounted) break;
-          }
-        }
-
-        if (!mounted) return;
-
-        // 2. If direct LAN TCP or WebRTC DataChannel is open, send raw binary (zero Base64)!
-        final directSender = _getActiveDirectSender();
-        bool sentDirect = false;
-        if (directSender != null) {
-          final hasLan = _p2pSocketEngine.isDirectConnected;
-          final hasRtc = _rtcP2pEngine?.isConnected ?? false;
-          final routeLabel = (hasLan && hasRtc)
-              ? 'LAN + WebRTC P2P'
-              : (hasRtc ? 'WebRTC P2P' : 'Local Wi-Fi P2P');
-
-          if (fileBytes.length <= 32768) {
-            sentDirect = await directSender(binaryFilePacket);
-          } else {
-            sentDirect = await ChatLogic.sendDirectBinaryFileChunks(
-              sender: widget.handle,
-              fileName: safeName,
-              fileBytes: fileBytes,
-              directSender: directSender,
-              fileIdOverride: fileId,
-              clientIdOverride: _effectiveClientId,
-              onChunkBuilt: (idx, pkt) => _cacheSentChunk(fileId, idx, pkt),
-              onProgress: (progress, current, total) {
-                if (!mounted) return;
-                setState(() {
-                  final percent = (progress * 100).toInt();
-                  txMsg.text = "⚡ $routeLabel $safeName ($percent%) [Chunk $current/$total]";
-                });
-              },
-            );
-          }
-
-          if (!mounted) return;
-          if (sentDirect && !_hasCloudOnlyPeers) {
-            setState(() {
-              txMsg.text = "⚡ $routeLabel Transferred: $safeName";
-              txMsg.status = MessageStatus.sent;
-            });
-            return;
-          }
-        }
-
-        // 3. Send via 1-request zero-Base64 ntfy E2EE attachment if no direct path or cloud-only peers exist.
-        if (mounted) {
-          setState(() {
-            txMsg.text = "☁️ Uploading Encrypted Attachment ($safeName)...";
-          });
-        }
-        final uploadedAttachment = await ChatLogic.sendCloudAttachment(
-          relayUrl: widget.relayUrl,
-          pin: widget.roomPin,
-          packetDict: binaryFilePacket,
-          fileIdHint: fileId,
-        );
-
-        if (!mounted) return;
-        if (uploadedAttachment) {
-          setState(() {
-            txMsg.text = sentDirect
-                ? "⚡📎 Sent via P2P + 1-Request Attachment: $safeName"
-                : "📎 File Sent (1-Request E2EE Attachment): $safeName";
-            txMsg.status = MessageStatus.sent;
-          });
           return;
         }
-
-        // 4. Final fallback for oversized files (> ~1.95 MB on public ntfy): inline Base64 chunks + NACK recovery.
-        final base64Str = base64Encode(fileBytes);
-        final allChunksSent = await ChatLogic.sendLargeFileChunks(
-          relayUrl: widget.relayUrl,
-          pin: widget.roomPin,
-          sender: widget.handle,
-          fileName: safeName,
-          base64Data: base64Str,
-          directSenderProvider: _getActiveDirectSender,
-          fileIdOverride: fileId,
-          onChunkBuilt: (idx, pkt) => _cacheSentChunk(fileId, idx, pkt),
-          onProgress: (progress, current, total) {
-            if (!mounted) return;
-            setState(() {
-              final percent = (progress * 100).toInt();
-              txMsg.text = "📤 Streaming $safeName ($percent%) [Chunk $current/$total]";
-            });
-          },
+        addLocalSeedMessage(torrent);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '🧲 "${torrent.fileName}" added to [TORRENTS] (${RoomTorrent.formatBytes(torrent.fileSize)}). Peers can download on demand!',
+            ),
+          ),
         );
-
-        if (!mounted) return;
-        setState(() {
-          if (allChunksSent || sentDirect) {
-            txMsg.text = "📎 File Sent Successfully: $safeName";
-            txMsg.status = MessageStatus.sent;
-          } else {
-            txMsg.text = "❌ File Transfer Failed (${ChatLogic.lastCloudSendError ?? 'Offline'}): $safeName";
-            txMsg.status = MessageStatus.failed;
-          }
-        });
       }
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('File torrent error: $e')),
+      );
+    }
   }
 
   Future<void> _openFileMessage(ChatMessage msg) async {
@@ -1541,7 +1349,6 @@ class ChatScreenState extends State<ChatScreen> {
       timer.cancel();
     }
     _chunkStallTimers.clear();
-    _recentSentFileChunks.clear();
     _subscription?.cancel();
     _cloudJoinFallbackTimer?.cancel();
     _socketStatusSub?.cancel();
