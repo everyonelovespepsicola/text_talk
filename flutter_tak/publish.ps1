@@ -134,12 +134,28 @@ if (-not (Test-Path "$SCRIPT_DIR\android")) {
 Write-Host "[4/5] Resolving Dart Package Dependencies..." -ForegroundColor Yellow
 flutter pub get
 
-# 4.5 Fetch & Stage Tor Daemon Binaries (gitignored, multi-mirror failover)
+# 4.5 Build & Stage Tor Daemon Binaries into .tor-cache/staged/ (non-GPL, gitignored)
 $FETCH_TOR_PS1 = Join-Path $SCRIPT_DIR "fetch_tor.ps1"
-$STAGED_TOR_EXE = Join-Path (Split-Path -Parent $SCRIPT_DIR) ".tor-cache\staged\windows\tor.exe"
+$REPO_ROOT_DIR = Split-Path -Parent $SCRIPT_DIR
+$STAGED_TOR_EXE = Join-Path $REPO_ROOT_DIR ".tor-cache\staged\windows\tor.exe"
+$STAGED_ANDROID_DIR = Join-Path $REPO_ROOT_DIR ".tor-cache\staged\android"
+$ANDROID_JNILIBS_DIR = Join-Path $SCRIPT_DIR "android\app\src\main\jniLibs"
+
 if (-not $SkipTor -and (Test-Path $FETCH_TOR_PS1)) {
-    Write-Host "[4.5/5] Staging Tor Daemon Binaries (Android jniLibs & Windows)..." -ForegroundColor Yellow
+    Write-Host "[4.5/5] Staging Tor Daemon Binaries into .tor-cache/staged/..." -ForegroundColor Yellow
     & $FETCH_TOR_PS1 -Target all
+
+    foreach ($abi in @("arm64-v8a", "armeabi-v7a")) {
+        $stagedSo = Join-Path $STAGED_ANDROID_DIR "$abi\libTor.so"
+        $destDir = Join-Path $ANDROID_JNILIBS_DIR $abi
+        if (Test-Path $stagedSo) {
+            New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+            Copy-Item -Path $stagedSo -Destination (Join-Path $destDir "libTor.so") -Force
+            Write-Host "    [+] Staged Android $abi libTor.so into jniLibs" -ForegroundColor Green
+        }
+    }
+} elseif ($SkipTor -and (Test-Path $ANDROID_JNILIBS_DIR)) {
+    Get-ChildItem -Path $ANDROID_JNILIBS_DIR -Filter "libTor.so" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 # 5. Compile Native Android APK (Release AOT + ABI Splits), Windows EXE & Web HTML Packages

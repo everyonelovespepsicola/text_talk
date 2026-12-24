@@ -21,7 +21,7 @@ $SRC_DIR = Join-Path $CACHE_DIR "src"
 $BUILD_ROOT = Join-Path $CACHE_DIR "build"
 $DEPS_ROOT = Join-Path $CACHE_DIR "deps"
 $STAGED_WIN_DIR = Join-Path $CACHE_DIR "staged\windows"
-$JNILIBS_DIR = Join-Path $FLUTTER_DIR "android\app\src\main\jniLibs"
+$STAGED_ANDROID_DIR = Join-Path $CACHE_DIR "staged\android"
 
 $PINNED_TOR_VERSION = "0.4.9.18"
 $ZLIB_VERSION = "1.3.1"
@@ -31,7 +31,7 @@ $LIBEVENT_SHA256 = "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b04
 $OPENSSL_VERSION = "3.5.0"
 $OPENSSL_SHA256 = "344d0a79f1a9b08029b0744e2cc401a43f9c90acd1044d09a530b4885a8e9fc0"
 
-New-Item -ItemType Directory -Path $CACHE_DIR, $SRC_DIR, $BUILD_ROOT, $DEPS_ROOT, $STAGED_WIN_DIR -Force | Out-Null
+New-Item -ItemType Directory -Path $CACHE_DIR, $SRC_DIR, $BUILD_ROOT, $DEPS_ROOT, $STAGED_WIN_DIR, $STAGED_ANDROID_DIR -Force | Out-Null
 
 function Convert-ToMsysPath {
     param([string]$WinPath)
@@ -404,7 +404,7 @@ function Build-AndroidTorFromSource {
         [string]$ClangTriple,
         [string]$OpenSslTarget
     )
-    $abiDir = Join-Path $JNILIBS_DIR $AndroidAbi
+    $abiDir = Join-Path $STAGED_ANDROID_DIR $AndroidAbi
     New-Item -ItemType Directory -Path $abiDir -Force | Out-Null
     $destSo = Join-Path $abiDir "libTor.so"
 

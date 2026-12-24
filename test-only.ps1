@@ -67,6 +67,9 @@ try {
     $modeFlag = if ($BuildMode -eq "Debug") { "--debug" } else { "--release" }
     $testDefines = @("--dart-define=TEXTTALK_TEST_MODE=true")
 
+    $stagedAndroidDir = Join-Path $REPO_ROOT ".tor-cache\staged\android"
+    $androidJniLibsDir = Join-Path $FLUTTER_DIR "android\app\src\main\jniLibs"
+
     if (-not $SkipTor -and $Platform -ne "web") {
         $fetchTorScript = Join-Path $FLUTTER_DIR "fetch_tor.ps1"
         if (Test-Path $fetchTorScript) {
@@ -74,6 +77,18 @@ try {
             & $fetchTorScript -Target $torTarget
             if ($LASTEXITCODE -ne 0) { throw "fetch_tor.ps1 failed." }
         }
+        if ($Platform -eq "apk" -or $Platform -eq "all") {
+            foreach ($abi in @("arm64-v8a", "armeabi-v7a")) {
+                $stagedSo = Join-Path $stagedAndroidDir "$abi\libTor.so"
+                $destDir = Join-Path $androidJniLibsDir $abi
+                if (Test-Path $stagedSo) {
+                    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+                    Copy-Item -Path $stagedSo -Destination (Join-Path $destDir "libTor.so") -Force
+                }
+            }
+        }
+    } elseif ($SkipTor -and (Test-Path $androidJniLibsDir)) {
+        Get-ChildItem -Path $androidJniLibsDir -Filter "libTor.so" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
     Write-Host "`n[4/5] Building test-instrumented app ($Platform, $BuildMode, TEXTTALK_TEST_MODE=true)..." -ForegroundColor Yellow
