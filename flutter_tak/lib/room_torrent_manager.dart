@@ -91,6 +91,7 @@ class RoomTorrent {
   final String fileSha256;
   final String ownerHandle;
   final String ownerClientId;
+  bool createdByMe;
   final List<RoomTorrentFileEntry> files;
   final DateTime createdAt;
 
@@ -111,6 +112,7 @@ class RoomTorrent {
     required this.fileSha256,
     required this.ownerHandle,
     required this.ownerClientId,
+    this.createdByMe = false,
     List<RoomTorrentFileEntry>? files,
     this.localPath,
     this.inMemorySeedBytes,
@@ -171,6 +173,7 @@ class RoomTorrentManager extends ChangeNotifier {
   final Map<String, int> _seederCursor = {};
   final Map<String, Timer> _stallTimers = {};
   final Map<String, DateTime> _lastNotifyAt = {};
+  final Map<String, Map<String, dynamic>> _deletedTorrents = {};
   final List<String>? candidateRootsOverride;
   final bool usePersistedPaths;
   final Future<bool> Function(String fileName, Uint8List bytes)? browserSaveOverride;
@@ -181,6 +184,11 @@ class RoomTorrentManager extends ChangeNotifier {
   static String _roomTorrentsPrefsKey(String roomPin) {
     final hash = sha1.convert(utf8.encode(roomPin)).toString();
     return 'tt_room_torrents_v1_$hash';
+  }
+
+  static String _deletedTorrentsPrefsKey(String roomPin) {
+    final hash = sha1.convert(utf8.encode(roomPin)).toString();
+    return 'tt_room_deleted_torrents_v1_$hash';
   }
 
   RoomTorrentManager({
@@ -202,10 +210,21 @@ class RoomTorrentManager extends ChangeNotifier {
   Future<bool> Function(Map<String, dynamic> packet)? _sendDirectPacket;
   Future<bool> Function(Map<String, dynamic> packet)? _sendControlPacket;
   void Function(RoomTorrent torrent)? onTorrentAddedFromPeer;
+  void Function(String torrentId)? onTorrentDeletedFromRoom;
 
   List<RoomTorrent> get torrents => List<RoomTorrent>.unmodifiable(_torrents);
   String get roomPin => _roomPin;
   bool get hasBoundSession => _roomPin.isNotEmpty && _localClientId.isNotEmpty;
+
+  /// True only for the device/uploader that originally seeded [torrent].
+  bool isOriginalUploader(RoomTorrent torrent) {
+    if (torrent.createdByMe) return true;
+    return hasBoundSession &&
+        torrent.ownerClientId.isNotEmpty &&
+        torrent.ownerClientId == _localClientId;
+  }
+
+  bool isTorrentDeleted(String torrentId) => _deletedTorrents.containsKey(torrentId);
 
   int get activeTransferCount => _torrents
       .where((t) =>
@@ -223,6 +242,7 @@ class RoomTorrentManager extends ChangeNotifier {
     required Future<bool> Function(Map<String, dynamic> packet) sendDirectPacket,
     required Future<bool> Function(Map<String, dynamic> packet) sendControlPacket,
     void Function(RoomTorrent torrent)? onPeerTorrentAdded,
+    void Function(String torrentId)? onTorrentDeleted,
   }) {
     if (_roomPin.isNotEmpty && _roomPin != roomPin) {
       unawaited(clearSession());
@@ -233,8 +253,9 @@ class RoomTorrentManager extends ChangeNotifier {
     _sendDirectPacket = sendDirectPacket;
     _sendControlPacket = sendControlPacket;
     onTorrentAddedFromPeer = onPeerTorrentAdded;
+    onTorrentDeletedFromRoom = onTorrentDeleted;
     if (usePersistedPaths && roomPin.isNotEmpty) {
-      unawaited(_restoreRoomTorrentsFromPrefs(roomPin));
+      unawaited(_restoreRoomStateFromPrefs(roomPin));
     }
   }
 
@@ -331,6 +352,7 @@ class RoomTorrentManager extends ChangeNotifier {
           'file_sha256': t.fileSha256,
           'owner_handle': t.ownerHandle,
           'owner_client_id': t.ownerClientId,
+          'created_by_me': t.createdByMe,
           'created_at_ms': t.createdAt.millisecondsSinceEpoch,
           if (t.isFolder) 'files': t.files.map((e) => e.toJson()).toList(),
         };
@@ -340,6 +362,48 @@ class RoomTorrentManager extends ChangeNotifier {
         serialized.removeRange(0, serialized.length - 50);
       }
       await prefs.setString(key, jsonEncode(serialized));
+    } catch (_) {}
+  }
+
+  Future<void> _saveDeletedTorrentsToPrefs([String? roomPinOverride]) async {
+    final targetPin = roomPinOverride ?? _roomPin;
+    if (!usePersistedPaths || _disposed || targetPin.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = _deletedTorrentsPrefsKey(targetPin);
+      final list = _deletedTorrents.values.toList();
+      if (list.length > 200) {
+        list.removeRange(0, list.length - 200);
+      }
+      await prefs.setString(key, jsonEncode(list));
+    } catch (_) {}
+  }
+
+  Future<void> _restoreRoomStateFromPrefs(String expectedRoomPin) async {
+    await _loadDeletedTorrentsFromPrefs(expectedRoomPin);
+    await _restoreRoomTorrentsFromPrefs(expectedRoomPin);
+  }
+
+  Future<void> _loadDeletedTorrentsFromPrefs(String expectedRoomPin) async {
+    if (!usePersistedPaths || kIsWeb || _disposed || expectedRoomPin.isEmpty) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_deletedTorrentsPrefsKey(expectedRoomPin));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      if (_disposed || !hasBoundSession || _roomPin != expectedRoomPin) return;
+      for (final item in decoded) {
+        if (item is Map) {
+          final map = Map<String, dynamic>.from(item);
+          final id = (map['torrent_id'] ?? '').toString().trim();
+          if (id.isNotEmpty) {
+            _deletedTorrents[id] = map;
+          }
+        }
+      }
     } catch (_) {}
   }
 
@@ -382,6 +446,16 @@ class RoomTorrentManager extends ChangeNotifier {
         final createdAtMs = map['created_at_ms'] is int
             ? map['created_at_ms'] as int
             : int.tryParse('${map['created_at_ms'] ?? 0}') ?? 0;
+        final deletedRec = _deletedTorrents[torrentId];
+        if (deletedRec != null) {
+          final deletedAtMs = deletedRec['deleted_at_ms'] is int
+              ? deletedRec['deleted_at_ms'] as int
+              : int.tryParse('${deletedRec['deleted_at_ms'] ?? 0}') ?? 0;
+          if (createdAtMs <= deletedAtMs) {
+            continue;
+          }
+        }
+        final createdByMe = map['created_by_me'] == true;
         final parsedFiles = <RoomTorrentFileEntry>[];
         final rawFiles = map['files'];
         if (rawFiles is List) {
@@ -404,6 +478,7 @@ class RoomTorrentManager extends ChangeNotifier {
           fileSha256: fileSha256,
           ownerHandle: ownerHandle,
           ownerClientId: ownerClientId,
+          createdByMe: createdByMe,
           files: parsedFiles,
           state: RoomTorrentState.available,
           createdAt: createdAtMs > 0
@@ -479,8 +554,19 @@ class RoomTorrentManager extends ChangeNotifier {
         .convert(utf8.encode('tt_folder_v1:$_roomPin:$manifestHash:$safeFolderName:$offsetCursor'))
         .toString();
 
+    final prevDeleted = _deletedTorrents.remove(torrentId);
+    if (prevDeleted != null) {
+      unawaited(_saveDeletedTorrentsToPrefs());
+    }
+    final prevDeletedAtMs = prevDeleted == null
+        ? 0
+        : (prevDeleted['deleted_at_ms'] is int
+            ? prevDeleted['deleted_at_ms'] as int
+            : int.tryParse('${prevDeleted['deleted_at_ms'] ?? 0}') ?? 0);
+
     final existing = _byId[torrentId];
     if (existing != null) {
+      existing.createdByMe = true;
       existing.localPath = dirPath;
       existing.state = RoomTorrentState.seeding;
       existing.seederClientIds.add(_localClientId);
@@ -492,6 +578,9 @@ class RoomTorrentManager extends ChangeNotifier {
     }
 
     final totalPieces = (offsetCursor / defaultPieceSize).ceil();
+    final createdAt = DateTime.fromMillisecondsSinceEpoch(
+      max(DateTime.now().millisecondsSinceEpoch, prevDeletedAtMs + 1),
+    );
     final torrent = RoomTorrent(
       torrentId: torrentId,
       fileName: safeFolderName,
@@ -501,9 +590,11 @@ class RoomTorrentManager extends ChangeNotifier {
       fileSha256: manifestHash,
       ownerHandle: _myHandle,
       ownerClientId: _localClientId,
+      createdByMe: true,
       files: entries,
       localPath: dirPath,
       state: RoomTorrentState.seeding,
+      createdAt: createdAt,
     );
     torrent.seederClientIds.add(_localClientId);
     for (int i = 0; i < totalPieces; i++) {
@@ -551,8 +642,19 @@ class RoomTorrentManager extends ChangeNotifier {
         .convert(utf8.encode('tt_torrent_v1:$_roomPin:$digestHex:$safeName:$resolvedSize'))
         .toString();
 
+    final prevDeleted = _deletedTorrents.remove(torrentId);
+    if (prevDeleted != null) {
+      unawaited(_saveDeletedTorrentsToPrefs());
+    }
+    final prevDeletedAtMs = prevDeleted == null
+        ? 0
+        : (prevDeleted['deleted_at_ms'] is int
+            ? prevDeleted['deleted_at_ms'] as int
+            : int.tryParse('${prevDeleted['deleted_at_ms'] ?? 0}') ?? 0);
+
     final existing = _byId[torrentId];
     if (existing != null) {
+      existing.createdByMe = true;
       existing.localPath = filePath ?? existing.localPath;
       existing.inMemorySeedBytes = bytes ?? existing.inMemorySeedBytes;
       existing.state = RoomTorrentState.seeding;
@@ -565,6 +667,9 @@ class RoomTorrentManager extends ChangeNotifier {
     }
 
     final totalPieces = (resolvedSize / defaultPieceSize).ceil();
+    final createdAt = DateTime.fromMillisecondsSinceEpoch(
+      max(DateTime.now().millisecondsSinceEpoch, prevDeletedAtMs + 1),
+    );
     final torrent = RoomTorrent(
       torrentId: torrentId,
       fileName: safeName,
@@ -574,9 +679,11 @@ class RoomTorrentManager extends ChangeNotifier {
       fileSha256: digestHex,
       ownerHandle: _myHandle,
       ownerClientId: _localClientId,
+      createdByMe: true,
       localPath: filePath,
       inMemorySeedBytes: bytes,
       state: RoomTorrentState.seeding,
+      createdAt: createdAt,
     );
     torrent.seederClientIds.add(_localClientId);
     for (int i = 0; i < totalPieces; i++) {
@@ -604,6 +711,7 @@ class RoomTorrentManager extends ChangeNotifier {
       'file_sha256': torrent.fileSha256,
       'owner_handle': torrent.ownerHandle,
       'owner_client_id': torrent.ownerClientId,
+      'created_at_ms': torrent.createdAt.millisecondsSinceEpoch,
       if (torrent.isFolder) 'files': torrent.files.map((e) => e.toJson()).toList(),
       'is_seeding': torrent.state == RoomTorrentState.seeding ||
           torrent.state == RoomTorrentState.completed,
@@ -615,6 +723,17 @@ class RoomTorrentManager extends ChangeNotifier {
     for (final t in _torrents) {
       if (t.state == RoomTorrentState.seeding || t.state == RoomTorrentState.completed) {
         unawaited(announceTorrent(t));
+      }
+    }
+    if (hasBoundSession && _sendControlPacket != null && _deletedTorrents.isNotEmpty) {
+      for (final rec in _deletedTorrents.values) {
+        unawaited(_sendControlPacket!({
+          'type': '_torrent_delete',
+          'torrent_id': rec['torrent_id'],
+          'owner_client_id': rec['owner_client_id'] ?? '',
+          'deleted_at_ms': rec['deleted_at_ms'] ?? 0,
+          'client_id': _localClientId,
+        }));
       }
     }
   }
@@ -857,7 +976,7 @@ class RoomTorrentManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> removeTorrent(String torrentId) async {
+  Future<void> _removeLocalOnly(String torrentId) async {
     _stallTimers.remove(torrentId)?.cancel();
     _inFlightPieces.remove(torrentId);
     final handle = _writerHandles.remove(torrentId);
@@ -872,7 +991,43 @@ class RoomTorrentManager extends ChangeNotifier {
       removed.inMemoryReceiveChunks.clear();
       notifyListeners();
     }
-    unawaited(_forgetPersistedTorrent(torrentId, roomPin: _roomPin));
+    await _forgetPersistedTorrent(torrentId, roomPin: _roomPin);
+  }
+
+  Future<void> removeTorrent(String torrentId) async {
+    await _removeLocalOnly(torrentId);
+  }
+
+  /// Deletes [torrentId] for the entire room (uploader only), removing it locally
+  /// and broadcasting `_torrent_delete` + storing a room tombstone so peers purge it.
+  Future<bool> deleteTorrentForRoom(String torrentId) async {
+    final torrent = _byId[torrentId];
+    if (torrent == null || !hasBoundSession || !isOriginalUploader(torrent)) {
+      return false;
+    }
+    final deletedAtMs = max(
+      DateTime.now().millisecondsSinceEpoch,
+      torrent.createdAt.millisecondsSinceEpoch + 1,
+    );
+    _deletedTorrents[torrentId] = {
+      'torrent_id': torrentId,
+      'owner_client_id': torrent.ownerClientId,
+      'deleted_at_ms': deletedAtMs,
+    };
+    await _saveDeletedTorrentsToPrefs();
+    await _removeLocalOnly(torrentId);
+    onTorrentDeletedFromRoom?.call(torrentId);
+
+    if (_sendControlPacket != null) {
+      await _sendControlPacket!({
+        'type': '_torrent_delete',
+        'torrent_id': torrentId,
+        'owner_client_id': torrent.ownerClientId,
+        'deleted_at_ms': deletedAtMs,
+        'client_id': _localClientId,
+      });
+    }
+    return true;
   }
 
   Future<void> _requestNextWindow(RoomTorrent torrent) async {
@@ -960,7 +1115,82 @@ class RoomTorrentManager extends ChangeNotifier {
     final torrentId = (packet['torrent_id'] ?? '').toString().trim();
     if (torrentId.isEmpty) return true;
 
+    if (type == '_torrent_delete') {
+      final packetOwnerClientId = (packet['owner_client_id'] ?? '').toString();
+      final deletedAtMs = packet['deleted_at_ms'] is int
+          ? packet['deleted_at_ms'] as int
+          : int.tryParse('${packet['deleted_at_ms'] ?? 0}') ?? 0;
+      final existing = _byId[torrentId];
+      if (existing != null) {
+        final owner = existing.ownerClientId;
+        final matchesOwner = owner.isEmpty ||
+            senderId == owner ||
+            (packetOwnerClientId.isNotEmpty && packetOwnerClientId == owner);
+        if (!matchesOwner) return true;
+      }
+
+      final effectiveDeletedAtMs = deletedAtMs > 0
+          ? deletedAtMs
+          : DateTime.now().millisecondsSinceEpoch;
+      final prevDeleted = _deletedTorrents[torrentId];
+      final prevAt = prevDeleted == null
+          ? 0
+          : (prevDeleted['deleted_at_ms'] is int
+              ? prevDeleted['deleted_at_ms'] as int
+              : int.tryParse('${prevDeleted['deleted_at_ms'] ?? 0}') ?? 0);
+      if (prevDeleted == null || effectiveDeletedAtMs > prevAt) {
+        _deletedTorrents[torrentId] = {
+          'torrent_id': torrentId,
+          'owner_client_id': packetOwnerClientId.isNotEmpty
+              ? packetOwnerClientId
+              : (existing?.ownerClientId ?? senderId),
+          'deleted_at_ms': effectiveDeletedAtMs,
+        };
+        await _saveDeletedTorrentsToPrefs();
+      }
+      if (existing != null) {
+        await _removeLocalOnly(torrentId);
+      } else {
+        await _forgetPersistedTorrent(torrentId, roomPin: _roomPin);
+      }
+      onTorrentDeletedFromRoom?.call(torrentId);
+      return true;
+    }
+
     if (type == '_torrent_announce') {
+      final ownerClientId = (packet['owner_client_id'] ?? senderId).toString();
+      final createdAtMs = packet['created_at_ms'] is int
+          ? packet['created_at_ms'] as int
+          : int.tryParse('${packet['created_at_ms'] ?? 0}') ?? 0;
+      final deletedRec = _deletedTorrents[torrentId];
+      if (deletedRec != null) {
+        final deletedAtMs = deletedRec['deleted_at_ms'] is int
+            ? deletedRec['deleted_at_ms'] as int
+            : int.tryParse('${deletedRec['deleted_at_ms'] ?? 0}') ?? 0;
+        final deletedOwner = (deletedRec['owner_client_id'] ?? '').toString();
+        final isNewerReseedFromOwner = createdAtMs > 0 &&
+            createdAtMs > deletedAtMs &&
+            (deletedOwner.isEmpty ||
+                ownerClientId == deletedOwner ||
+                senderId == deletedOwner);
+        if (isNewerReseedFromOwner) {
+          _deletedTorrents.remove(torrentId);
+          unawaited(_saveDeletedTorrentsToPrefs());
+        } else {
+          if (_sendControlPacket != null && senderId.isNotEmpty) {
+            unawaited(_sendControlPacket!({
+              'type': '_torrent_delete',
+              'torrent_id': torrentId,
+              'target_id': senderId,
+              'owner_client_id': deletedOwner,
+              'deleted_at_ms': deletedAtMs,
+              'client_id': _localClientId,
+            }));
+          }
+          return true;
+        }
+      }
+
       final isSeeding = packet['is_seeding'] == true;
       final existing = _byId[torrentId];
       if (existing != null) {
@@ -983,7 +1213,6 @@ class RoomTorrentManager extends ChangeNotifier {
           : (fileSize > 0 ? (fileSize / pieceSize).ceil() : 0);
       final fileSha256 = (packet['file_sha256'] ?? '').toString();
       final ownerHandle = (packet['owner_handle'] ?? 'Peer').toString();
-      final ownerClientId = (packet['owner_client_id'] ?? senderId).toString();
       final rawFiles = packet['files'];
       final parsedFiles = <RoomTorrentFileEntry>[];
       if (rawFiles is List) {
@@ -1009,6 +1238,9 @@ class RoomTorrentManager extends ChangeNotifier {
         ownerClientId: ownerClientId,
         files: parsedFiles,
         state: RoomTorrentState.available,
+        createdAt: createdAtMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(createdAtMs)
+            : null,
       );
       if (isSeeding && senderId.isNotEmpty) {
         added.seederClientIds.add(senderId);
@@ -1025,6 +1257,20 @@ class RoomTorrentManager extends ChangeNotifier {
     }
 
     if (type == '_torrent_have') {
+      final deletedRec = _deletedTorrents[torrentId];
+      if (deletedRec != null) {
+        if (_sendControlPacket != null && senderId.isNotEmpty) {
+          unawaited(_sendControlPacket!({
+            'type': '_torrent_delete',
+            'torrent_id': torrentId,
+            'target_id': senderId,
+            'owner_client_id': deletedRec['owner_client_id'] ?? '',
+            'deleted_at_ms': deletedRec['deleted_at_ms'] ?? 0,
+            'client_id': _localClientId,
+          }));
+        }
+        return true;
+      }
       final torrent = _byId[torrentId];
       if (torrent != null && senderId.isNotEmpty) {
         final added = torrent.seederClientIds.add(senderId);
@@ -1366,6 +1612,7 @@ class RoomTorrentManager extends ChangeNotifier {
     }
     _torrents.clear();
     _byId.clear();
+    _deletedTorrents.clear();
     _roomPin = '';
     _localClientId = '';
     _myHandle = '';

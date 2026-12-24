@@ -1988,6 +1988,238 @@ void main() {
     seeder.dispose();
     browserPeer.dispose();
   });
+
+  test('Uploader Delete removes torrent for everyone and blocks stale re-announce', () async {
+    SharedPreferences.setMockInitialValues({});
+    final payload = Uint8List.fromList(List<int>.generate(4096, (i) => i & 0xFF));
+
+    final uploader = RoomTorrentManager(usePersistedPaths: false);
+    final peer = RoomTorrentManager(usePersistedPaths: false, candidateRootsOverride: const []);
+
+    String? uploaderDeletedCallbackId;
+    String? peerDeletedCallbackId;
+
+    uploader.bindSession(
+      roomPin: 'delroom:654321',
+      localClientId: 'pc_uploader',
+      myHandle: 'Userpc',
+      sendDirectPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      onTorrentDeleted: (id) => uploaderDeletedCallbackId = id,
+    );
+    peer.bindSession(
+      roomPin: 'delroom:654321',
+      localClientId: 'phone_peer',
+      myHandle: 'power',
+      sendDirectPacket: (pkt) => uploader.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => uploader.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      onTorrentDeleted: (id) => peerDeletedCallbackId = id,
+    );
+
+    final seeded = await uploader.createLocalSeed(fileName: 'shared_note.txt', bytes: payload);
+    expect(seeded, isNotNull);
+    final tid = seeded!.torrentId;
+
+    expect(uploader.isOriginalUploader(seeded), isTrue);
+    expect(peer.getById(tid), isNotNull);
+    expect(peer.isOriginalUploader(peer.getById(tid)!), isFalse);
+
+    // Unauthorized non-uploader cannot delete for everyone.
+    expect(await peer.deleteTorrentForRoom(tid), isFalse);
+    expect(uploader.getById(tid), isNotNull);
+
+    // Uploader deletes for everyone.
+    expect(await uploader.deleteTorrentForRoom(tid), isTrue);
+    expect(uploader.getById(tid), isNull);
+    expect(peer.getById(tid), isNull);
+    expect(uploaderDeletedCallbackId, tid);
+    expect(peerDeletedCallbackId, tid);
+    expect(uploader.isTorrentDeleted(tid), isTrue);
+    expect(peer.isTorrentDeleted(tid), isTrue);
+
+    // A stale seeder rejoining later with an older _torrent_announce is ignored and purged.
+    final staleSeeder = RoomTorrentManager(usePersistedPaths: false);
+    final deletedBackPackets = <Map<String, dynamic>>[];
+    staleSeeder.bindSession(
+      roomPin: 'delroom:654321',
+      localClientId: 'stale_phone',
+      myHandle: 'pure',
+      sendDirectPacket: (_) async => true,
+      sendControlPacket: (_) async => true,
+    );
+    await uploader.handleIncomingPacket({
+      'type': '_torrent_announce',
+      'torrent_id': tid,
+      'file_name': 'shared_note.txt',
+      'file_size': payload.length,
+      'piece_size': RoomTorrentManager.defaultPieceSize,
+      'total_pieces': 1,
+      'file_sha256': seeded.fileSha256,
+      'owner_handle': 'Userpc',
+      'owner_client_id': 'pc_uploader',
+      'created_at_ms': seeded.createdAt.millisecondsSinceEpoch,
+      'is_seeding': true,
+      'client_id': 'stale_phone',
+    });
+    // Still absent on uploader; let peer re-announce back and verify tombstone holds.
+    expect(uploader.getById(tid), isNull);
+
+    // Re-seeding the exact same file explicitly by the uploader clears the tombstone.
+    final reseeded = await uploader.createLocalSeed(fileName: 'shared_note.txt', bytes: payload);
+    expect(reseeded, isNotNull);
+    expect(uploader.isTorrentDeleted(tid), isFalse);
+    expect(peer.getById(tid), isNotNull);
+    expect(deletedBackPackets, isEmpty);
+
+    await uploader.clearSession();
+    await peer.clearSession();
+    await staleSeeder.clearSession();
+    uploader.dispose();
+    peer.dispose();
+    staleSeeder.dispose();
+  });
+
+  testWidgets('TorrentsScreen shows Delete for uploader and Remove for non-uploader peer', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final uploader = RoomTorrentManager(usePersistedPaths: false);
+    final peer = RoomTorrentManager(usePersistedPaths: false, candidateRootsOverride: const []);
+
+    uploader.bindSession(
+      roomPin: 'uiroom:111222',
+      localClientId: 'uploader_id',
+      myHandle: 'Userpc',
+      sendDirectPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+    peer.bindSession(
+      roomPin: 'uiroom:111222',
+      localClientId: 'peer_id',
+      myHandle: 'power',
+      sendDirectPacket: (pkt) => uploader.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => uploader.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+
+    final seeded = await uploader.createLocalSeed(
+      fileName: 'clip.txt',
+      bytes: Uint8List.fromList(utf8.encode('hello world')),
+    );
+    expect(seeded, isNotNull);
+
+    // Non-uploader sees Remove, not Delete.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TorrentsScreen(
+          manager: peer,
+          activeRoomPin: 'uiroom:111222',
+          inActiveSession: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Remove'), findsOneWidget);
+    expect(find.text('Delete'), findsNothing);
+
+    // Uploader sees Delete, not Remove, and tapping Delete clears both uploader and peer.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TorrentsScreen(
+          manager: uploader,
+          activeRoomPin: 'uiroom:111222',
+          inActiveSession: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Remove'), findsNothing);
+
+    await tester.tap(find.text('Delete'));
+    await tester.pump();
+
+    expect(uploader.torrents, isEmpty);
+    expect(peer.torrents, isEmpty);
+
+    await uploader.clearSession();
+    await peer.clearSession();
+    uploader.dispose();
+    peer.dispose();
+  });
+
+  test('Persisted createdByMe keeps Delete authority after uploader restart with new clientId', () async {
+    SharedPreferences.setMockInitialValues({});
+    final tmpDir = await Directory.systemTemp.createTemp('tt_owner_restart_');
+    addTearDown(() async {
+      if (await tmpDir.exists()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+    final testFile = File('${tmpDir.path}${Platform.pathSeparator}restart_photo.bin');
+    await testFile.writeAsBytes(Uint8List.fromList(List<int>.generate(2048, (i) => i & 0xFF)));
+
+    final firstSession = RoomTorrentManager(
+      candidateRootsOverride: [tmpDir.path],
+      usePersistedPaths: true,
+    );
+    final peer = RoomTorrentManager(usePersistedPaths: false, candidateRootsOverride: const []);
+
+    firstSession.bindSession(
+      roomPin: 'persistdel:998877',
+      localClientId: 'old_pc_id',
+      myHandle: 'Userpc',
+      sendDirectPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+    peer.bindSession(
+      roomPin: 'persistdel:998877',
+      localClientId: 'peer_id',
+      myHandle: 'power',
+      sendDirectPacket: (_) async => true,
+      sendControlPacket: (_) async => true,
+    );
+
+    final seeded = await firstSession.createLocalSeed(
+      fileName: 'restart_photo.bin',
+      filePath: testFile.path,
+    );
+    expect(seeded, isNotNull);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    await firstSession.clearSession();
+    firstSession.dispose();
+
+    // Simulate app restart with a brand new clientId.
+    final restartedSession = RoomTorrentManager(
+      candidateRootsOverride: [tmpDir.path],
+      usePersistedPaths: true,
+    );
+    restartedSession.bindSession(
+      roomPin: 'persistdel:998877',
+      localClientId: 'new_pc_id_after_restart',
+      myHandle: 'Userpc',
+      sendDirectPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => peer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+
+    for (int i = 0; i < 20; i++) {
+      if (restartedSession.getById(seeded!.torrentId) != null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    final restored = restartedSession.getById(seeded!.torrentId);
+    expect(restored, isNotNull);
+    expect(restored!.createdByMe, isTrue);
+    expect(restartedSession.isOriginalUploader(restored), isTrue);
+
+    // Deleting after restart still propagates original ownerClientId so peer accepts and purges it.
+    expect(await restartedSession.deleteTorrentForRoom(seeded.torrentId), isTrue);
+    expect(restartedSession.getById(seeded.torrentId), isNull);
+    expect(peer.getById(seeded.torrentId), isNull);
+
+    await restartedSession.clearSession();
+    await peer.clearSession();
+    restartedSession.dispose();
+    peer.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

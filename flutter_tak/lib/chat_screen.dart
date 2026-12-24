@@ -184,6 +184,20 @@ class ChatScreenState extends State<ChatScreen> {
           timestamp: torrent.createdAt,
         ));
       },
+      onTorrentDeleted: (torrentId) {
+        if (!mounted) return;
+        bool updated = false;
+        for (final msg in _messages) {
+          if (msg.torrentId == torrentId) {
+            msg.text = '🗑️ Deleted from room: ${msg.fileName ?? torrentId}';
+            msg.filePath = null;
+            updated = true;
+          }
+        }
+        if (updated) {
+          setState(() {});
+        }
+      },
     );
     if (widget.enableNetwork) {
       _initSocketEngine();

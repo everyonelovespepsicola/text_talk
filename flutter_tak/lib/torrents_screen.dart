@@ -523,15 +523,38 @@ class TorrentsScreen extends StatelessWidget {
                                         icon: const Icon(Icons.link, size: 14),
                                         label: const Text('Magnet', style: TextStyle(fontSize: 11)),
                                       ),
-                                      OutlinedButton(
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: const Color(0xFFFF7043),
-                                          side: const BorderSide(color: Color(0xFF4A2A2A)),
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      if (manager.isOriginalUploader(t))
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: const Color(0xFFFF5252),
+                                            side: const BorderSide(color: Color(0xFF6E2323)),
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          ),
+                                          onPressed: () async {
+                                            final ok = await manager.deleteTorrentForRoom(t.torrentId);
+                                            if (!context.mounted || !ok) return;
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(
+                                                content: Text('🗑️ Deleted ${t.fileName} from room'),
+                                              ),
+                                            );
+                                          },
+                                          icon: const Icon(Icons.delete_outline, size: 14),
+                                          label: const Text(
+                                            'Delete',
+                                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
+                                        )
+                                      else
+                                        OutlinedButton(
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: const Color(0xFFFF7043),
+                                            side: const BorderSide(color: Color(0xFF4A2A2A)),
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          ),
+                                          onPressed: () => manager.removeTorrent(t.torrentId),
+                                          child: const Text('Remove', style: TextStyle(fontSize: 11)),
                                         ),
-                                        onPressed: () => manager.removeTorrent(t.torrentId),
-                                        child: const Text('Remove', style: TextStyle(fontSize: 11)),
-                                      ),
                                     ],
                                   ),
                                 ],
