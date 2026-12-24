@@ -16,3 +16,6 @@ build/
 bin/*.apk
 bin/texttalk-test-*/
 rustdesk/
+onion_poc/bin/
+onion_poc/work/
+*.tar.gz
