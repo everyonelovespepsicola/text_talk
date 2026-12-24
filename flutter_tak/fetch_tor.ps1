@@ -402,7 +402,8 @@ function Build-AndroidTorFromSource {
         [string]$AndroidAbi,
         [string]$HostTriple,
         [string]$ClangTriple,
-        [string]$OpenSslTarget
+        [string]$OpenSslTarget,
+        [string]$OpenSslExtraFlags = ""
     )
     $abiDir = Join-Path $STAGED_ANDROID_DIR $AndroidAbi
     New-Item -ItemType Directory -Path $abiDir -Force | Out-Null
@@ -471,7 +472,7 @@ if [ ! -f "`$PREFIX/lib/libssl.a" ] || [ ! -f "`$PREFIX/lib/libcrypto.a" ]; then
   rm -rf "`$WORK/openssl-$OPENSSL_VERSION"
   tar -xzf "$mOpenssl" -C "`$WORK"
   cd "`$WORK/openssl-$OPENSSL_VERSION"
-  ./Configure "$OpenSslTarget" -D__ANDROID_API__=21 no-shared no-tests no-apps no-docs --prefix="`$PREFIX" --libdir=lib
+  ./Configure "$OpenSslTarget" -D__ANDROID_API__=21 $OpenSslExtraFlags no-shared no-tests no-apps no-docs --prefix="`$PREFIX" --libdir=lib
   make -j"`$JOBS" build_libs
   make install_dev
 fi
@@ -590,5 +591,6 @@ if ($Target -eq "android" -or $Target -eq "all") {
         -AndroidAbi "armeabi-v7a" `
         -HostTriple "armv7a-linux-androideabi" `
         -ClangTriple "armv7a-linux-androideabi" `
-        -OpenSslTarget "android-arm"
+        -OpenSslTarget "android-arm" `
+        -OpenSslExtraFlags "no-asm"
 }
