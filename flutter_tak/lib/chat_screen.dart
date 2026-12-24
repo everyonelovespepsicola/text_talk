@@ -9,6 +9,7 @@ import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
 import 'room_torrent_manager.dart';
 import 'swarm_tracker_engine.dart';
+import 'tor_onion_engine.dart';
 import 'emoji_suite.dart';
 import 'theme_engine.dart';
 
@@ -54,6 +55,8 @@ class ChatScreen extends StatefulWidget {
   final String? localClientIdOverride;
   final RoomTorrentManager? torrentManager;
   final VoidCallback? onOpenTorrentsTab;
+  final bool onionMode;
+  final TorOnionEngine? torOnionEngineOverride;
 
   const ChatScreen({
     Key? key,
@@ -67,6 +70,8 @@ class ChatScreen extends StatefulWidget {
     this.localClientIdOverride,
     this.torrentManager,
     this.onOpenTorrentsTab,
+    this.onionMode = false,
+    this.torOnionEngineOverride,
   }) : super(key: key);
 
   @override
@@ -88,12 +93,19 @@ class ChatScreenState extends State<ChatScreen> {
   late final P2pSocketEngine _p2pSocketEngine;
   late final bool _ownsSocketEngine;
   late final bool _ownsRtcEngine;
+  late final bool _ownsTorOnionEngine;
   late final RoomTorrentManager _torrentManager;
   late final bool _ownsTorrentManager;
   RtcP2pEngine? _rtcP2pEngine;
   SwarmTrackerEngine? _swarmTrackerEngine;
+  TorOnionEngine? _torOnionEngine;
+  StreamSubscription<String>? _torStatusSub;
+  final Set<String> _knownOnionPeers = {};
+  Timer? _onionDialRetryTimer;
   bool _useSwarmTrackers = true;
   String _connectionStatusText = "🧲 SEEKING SWARM PEERS";
+
+  bool get _isOnionMode => widget.onionMode && !kIsWeb;
 
   final Map<String, Map<int, String>> _incomingFileChunks = {};
   final Map<String, Map<int, Uint8List>> _incomingBinaryFileChunks = {};
@@ -155,9 +167,13 @@ class ChatScreenState extends State<ChatScreen> {
     super.initState();
     _ownsSocketEngine = widget.socketEngineOverride == null;
     _ownsRtcEngine = widget.rtcEngineOverride == null;
+    _ownsTorOnionEngine = widget.torOnionEngineOverride == null;
     _ownsTorrentManager = widget.torrentManager == null;
     _torrentManager = widget.torrentManager ?? RoomTorrentManager();
     _p2pSocketEngine = widget.socketEngineOverride ?? P2pSocketEngine();
+    if (_isOnionMode) {
+      _connectionStatusText = "🧅 STARTING TOR ONION ENGINE...";
+    }
     _torrentManager.bindSession(
       roomPin: widget.roomPin,
       localClientId: _effectiveClientId,
@@ -200,9 +216,13 @@ class ChatScreenState extends State<ChatScreen> {
       },
     );
     if (widget.enableNetwork) {
-      _initSocketEngine();
+      if (_isOnionMode) {
+        unawaited(_initOnionSession());
+      } else {
+        _initSocketEngine();
+      }
     } else {
-      if (widget.rtcEngineOverride != null) {
+      if (!_isOnionMode && widget.rtcEngineOverride != null) {
         _rtcP2pEngine = widget.rtcEngineOverride;
         _attachRtcListeners();
         if (widget.socketEngineOverride == null) {
@@ -221,6 +241,10 @@ class ChatScreenState extends State<ChatScreen> {
           _processIncomingPacket(packet, source: 'lan');
         });
         _onLanTopologyChanged();
+      }
+      if (_isOnionMode && widget.torOnionEngineOverride != null) {
+        _torOnionEngine = widget.torOnionEngineOverride;
+        _refreshConnectionStatusText();
       }
     }
     _startSession();
@@ -298,6 +322,10 @@ class ChatScreenState extends State<ChatScreen> {
 
     final sentDirect = await _sendDirectAll(outbound);
     bool sentCloud = false;
+    // In Onion mode, never leak room packets to clearnet ntfy relays unless testRelayBus is injected.
+    if (_isOnionMode && ChatLogic.testRelayBus == null) {
+      return sentDirect;
+    }
     final allowCloud = _isLanGateway || !sentDirect;
     if (widget.enableNetwork && allowCloud && (alwaysIncludeCloud || !sentDirect || _hasCloudOnlyPeers)) {
       sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, outbound);
@@ -414,6 +442,27 @@ class ChatScreenState extends State<ChatScreen> {
   void _refreshConnectionStatusText() {
     if (!mounted) return;
     setState(() {
+      if (_isOnionMode) {
+        final peerCount = _p2pSocketEngine.activePeerCount;
+        final tor = _torOnionEngine;
+        if (peerCount > 0) {
+          _connectionStatusText =
+              "🧅 ONION P2P ($peerCount ${peerCount == 1 ? 'PEER' : 'PEERS'})";
+        } else if (tor != null && tor.isReady) {
+          final host = tor.localOnionHost;
+          final shortHost = (host != null && host.length > 14)
+              ? '${host.substring(0, 10)}...onion'
+              : (host ?? 'SOCKS5');
+          _connectionStatusText = "🧅 ONION READY ($shortHost)";
+        } else if (tor != null && tor.state == TorBootstrapState.error) {
+          _connectionStatusText = "🧅 TOR ERROR (${tor.lastError ?? 'failed'})";
+        } else {
+          final pct = tor?.bootstrapPercent ?? 0;
+          _connectionStatusText = "🧅 TOR BOOTSTRAPPING $pct%";
+        }
+        return;
+      }
+
       final hasLan = _p2pSocketEngine.isDirectConnected;
       final hasRtc = _isLanGateway && (_rtcP2pEngine?.isConnected ?? false);
       final lanIds = _activeLanPeerIds;
@@ -517,6 +566,193 @@ class ChatScreenState extends State<ChatScreen> {
     _runSmartEnvironmentProbe();
   }
 
+  Future<void> _initOnionSession() async {
+    _socketStatusSub = _p2pSocketEngine.onStatusChanged.listen((_) {
+      if (!mounted) return;
+      if (_p2pSocketEngine.isDirectConnected) {
+        _sendOnionPeers();
+        _sendFeedHave();
+        _torrentManager.broadcastLoadedTorrents();
+      }
+      _refreshConnectionStatusText();
+    });
+
+    _socketMsgSub = _p2pSocketEngine.onP2pMessage.listen((packet) {
+      final cid = (packet['client_id'] ?? '').toString();
+      if (cid.isNotEmpty && cid != _effectiveClientId) {
+        _lanPeerClientIds.add(cid);
+      }
+      _processIncomingPacket(packet, source: 'lan');
+    });
+
+    // Loopback-only TCP server: zero LAN UDP beacons, zero STUN probes, zero clearnet WebRTC.
+    await _p2pSocketEngine.initSession(
+      widget.roomPin,
+      widget.handle,
+      clientId: _effectiveClientId,
+      enableBroadcast: false,
+      enableStunProbe: false,
+      loopbackOnly: true,
+    );
+    if (!mounted) return;
+
+    final tor = widget.torOnionEngineOverride ?? TorOnionEngine();
+    _torOnionEngine = tor;
+    _torStatusSub = tor.onStatusChanged.listen((_) {
+      _refreshConnectionStatusText();
+    });
+    _refreshConnectionStatusText();
+
+    final ok = await tor.start(targetLocalTcpPort: _p2pSocketEngine.boundTcpPort);
+    if (!mounted) return;
+    final selfEndpoint = tor.localOnionEndpoint;
+    if (selfEndpoint != null) {
+      _knownOnionPeers.add(selfEndpoint);
+    }
+    _refreshConnectionStatusText();
+
+    if (ok) {
+      final savedPeer = await ChatLogic.loadRoomOnionPeer(widget.roomPin);
+      if (savedPeer != null && savedPeer != selfEndpoint) {
+        unawaited(_dialOnionPeerWithRetries(savedPeer));
+      }
+    }
+  }
+
+  Future<bool> _connectToOnionEndpoint(String rawEndpoint) async {
+    final parsed = ChatLogic.parseOnionEndpoint(rawEndpoint);
+    if (parsed == null) return false;
+    final normalized = '${parsed.host}:${parsed.port}';
+    if (normalized == _torOnionEngine?.localOnionEndpoint) return false;
+    _knownOnionPeers.add(normalized);
+    await ChatLogic.saveRoomOnionPeer(widget.roomPin, normalized);
+    final socksPort = _torOnionEngine?.socksPort ?? 0;
+    if (socksPort <= 0) return false;
+    final connected = await _p2pSocketEngine.connectToOnionPeer(
+      parsed.host,
+      parsed.port,
+      socksPort: socksPort,
+    );
+    if (connected) {
+      _sendOnionPeers();
+      _sendFeedHave();
+      _torrentManager.broadcastLoadedTorrents();
+      _refreshConnectionStatusText();
+    }
+    return connected;
+  }
+
+  Future<void> _dialOnionPeerWithRetries(String endpoint) async {
+    for (int attempt = 0; attempt < 4; attempt++) {
+      if (!mounted) return;
+      final ok = await _connectToOnionEndpoint(endpoint);
+      if (ok) return;
+      await Future.delayed(const Duration(seconds: 6));
+    }
+  }
+
+  void _sendOnionPeers() {
+    if (!_isOnionMode || !_p2pSocketEngine.isDirectConnected) return;
+    final peers = <String>{..._knownOnionPeers};
+    final selfEndpoint = _torOnionEngine?.localOnionEndpoint;
+    if (selfEndpoint != null) peers.add(selfEndpoint);
+    if (peers.isEmpty) return;
+    unawaited(_p2pSocketEngine.sendSocketData({
+      'type': '_onion_peers',
+      'client_id': _effectiveClientId,
+      'peers': peers.toList(),
+    }));
+  }
+
+  Future<void> _showOnionPeerDialog() async {
+    final peerController = TextEditingController();
+    final selfEndpoint = _torOnionEngine?.localOnionEndpoint ?? '';
+    final theme = Theme.of(context);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: theme.cardColor,
+        title: Text(
+          '🧅 Dark Web .onion Peer',
+          style: TextStyle(color: theme.colorScheme.secondary, fontSize: 16),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Your Local .onion Address:',
+              style: TextStyle(color: Color(0xFF90A0B0), fontSize: 11),
+            ),
+            const SizedBox(height: 4),
+            SelectableText(
+              selfEndpoint.isNotEmpty
+                  ? selfEndpoint
+                  : (_torOnionEngine?.statusSummary ?? 'Bootstrapping Tor...'),
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            if (selfEndpoint.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: selfEndpoint));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('🧅 Copied local .onion address!')),
+                  );
+                },
+                icon: const Icon(Icons.copy, size: 15),
+                label: const Text('Copy My .onion', style: TextStyle(fontSize: 12)),
+              ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: peerController,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+              decoration: InputDecoration(
+                hintText: 'Paste peer .onion (:8889) or magnet:?...',
+                hintStyle: const TextStyle(color: Color(0xFF607080)),
+                filled: true,
+                fillColor: ThemeEngine.inputSurface(context),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close', style: TextStyle(color: Color(0xFF90A0B0))),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              var raw = peerController.text.trim();
+              final parsedMagnet = ChatLogic.parseMagnetUri(raw);
+              if (parsedMagnet?.onionEndpoint != null) {
+                raw = parsedMagnet!.onionEndpoint!;
+              }
+              Navigator.of(ctx).pop();
+              final ok = await _connectToOnionEndpoint(raw);
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? '🧅 Connected to $raw over Tor!'
+                        : '🧅 Could not reach $raw yet (check format / Tor bootstrap)',
+                  ),
+                ),
+              );
+            },
+            child: const Text('Connect .onion'),
+          ),
+        ],
+      ),
+    );
+    peerController.dispose();
+  }
+
   Future<void> _initSwarmTrackerEngine() async {
     if (!widget.enableNetwork) return;
     final useSwarm = await ChatLogic.loadUseSwarmTrackers();
@@ -574,6 +810,11 @@ class ChatScreenState extends State<ChatScreen> {
     );
 
     if (!widget.enableNetwork) return;
+
+    if (_isOnionMode && ChatLogic.testRelayBus == null) {
+      // Dark Web Onion mode suppresses clearnet ntfy join & polling completely.
+      return;
+    }
 
     // Announce connection: send direct immediately; defer cloud ntfy join unless InMemoryRelayBus is active
     // or Swarm/LAN has not established direct P2P after 4 seconds (saves ntfy rate-limit quota).
@@ -649,6 +890,24 @@ class ChatScreenState extends State<ChatScreen> {
     if (source == 'cloud' &&
         !isRecent &&
         (type.startsWith('_torrent_') || type.startsWith('_feed_') || type == '_lan_state')) {
+      return;
+    }
+
+    if (type == '_onion_peers') {
+      final rawList = packet['peers'];
+      if (rawList is! List || !_isOnionMode) return;
+      final selfEndpoint = _torOnionEngine?.localOnionEndpoint;
+      for (final item in rawList) {
+        final parsed = ChatLogic.parseOnionEndpoint(item.toString());
+        if (parsed == null) continue;
+        final ep = '${parsed.host}:${parsed.port}';
+        if (ep == selfEndpoint) continue;
+        final isNew = _knownOnionPeers.add(ep);
+        if (isNew) {
+          unawaited(ChatLogic.saveRoomOnionPeer(widget.roomPin, ep));
+          unawaited(_connectToOnionEndpoint(ep));
+        }
+      }
       return;
     }
 
@@ -804,7 +1063,10 @@ class ChatScreenState extends State<ChatScreen> {
         if (_rtcP2pEngine?.isConnected ?? false) {
           unawaited(_rtcP2pEngine!.sendPacket(packet));
         }
-        if (widget.enableNetwork && type != 'file_chunk' && _hasCloudOnlyPeers) {
+        if (widget.enableNetwork &&
+            !_isOnionMode &&
+            type != 'file_chunk' &&
+            _hasCloudOnlyPeers) {
           unawaited(ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet));
         }
       } else if (source == 'rtc' || source == 'cloud') {
@@ -833,20 +1095,22 @@ class ChatScreenState extends State<ChatScreen> {
         _sendDirectAll(ackPacket);
       }
 
-      // Start a 3.5s detection timer for ACK-ACK confirmation
+      // Start a 3.5s detection timer for ACK-ACK confirmation (direct LAN only, suppressed in Onion mode).
       _pendingAckAckTimers[msgId.toString()]?.cancel();
-      _pendingAckAckTimers[msgId.toString()] = Timer(const Duration(milliseconds: 3500), () {
-        _pendingAckAckTimers.remove(msgId.toString());
-        if (!mounted) return;
-        // If no ACK-ACK arrived in 3.5s, nested router double wall detected -> trigger outbound TCP connect
-        final senderCandidates = List<String>.from(packet['p2p_candidates'] ?? []);
-        for (final candidate in senderCandidates) {
-          final parts = candidate.split(':');
-          if (parts.length == 2) {
-            _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+      if (!_isOnionMode) {
+        _pendingAckAckTimers[msgId.toString()] = Timer(const Duration(milliseconds: 3500), () {
+          _pendingAckAckTimers.remove(msgId.toString());
+          if (!mounted) return;
+          // If no ACK-ACK arrived in 3.5s, nested router double wall detected -> trigger outbound TCP connect
+          final senderCandidates = List<String>.from(packet['p2p_candidates'] ?? []);
+          for (final candidate in senderCandidates) {
+            final parts = candidate.split(':');
+            if (parts.length == 2) {
+              _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+            }
           }
-        }
-      });
+        });
+      }
     }
 
     // 2. When receiving an ACK packet, mark message delivered & reply with ACK-ACK response
@@ -913,38 +1177,42 @@ class ChatScreenState extends State<ChatScreen> {
       }
       _addMessage(offerMsg);
 
-      for (final candidate in candidates) {
-        final parts = candidate.split(':');
-        if (parts.length == 2) {
-          _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+      if (!_isOnionMode) {
+        for (final candidate in candidates) {
+          final parts = candidate.split(':');
+          if (parts.length == 2) {
+            _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+          }
         }
-      }
-      if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
-        unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
-      }
+        if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
+          unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
+        }
 
-      if (widget.enableNetwork) {
-        final acceptPacket = ChatLogic.buildFileAcceptPacket(
-          sender: widget.handle,
-          fileId: fileId,
-          receiverCandidates: _p2pSocketEngine.getLocalCandidates(),
-        );
-        if (widget.localClientIdOverride != null) {
-          acceptPacket['client_id'] = widget.localClientIdOverride;
+        if (widget.enableNetwork) {
+          final acceptPacket = ChatLogic.buildFileAcceptPacket(
+            sender: widget.handle,
+            fileId: fileId,
+            receiverCandidates: _p2pSocketEngine.getLocalCandidates(),
+          );
+          if (widget.localClientIdOverride != null) {
+            acceptPacket['client_id'] = widget.localClientIdOverride;
+          }
+          ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, acceptPacket);
         }
-        ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, acceptPacket);
       }
     } else if (type == 'file_accept') {
       final candidates = List<String>.from(packet['p2p_candidates'] ?? []);
 
-      for (final candidate in candidates) {
-        final parts = candidate.split(':');
-        if (parts.length == 2) {
-          _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+      if (!_isOnionMode) {
+        for (final candidate in candidates) {
+          final parts = candidate.split(':');
+          if (parts.length == 2) {
+            _p2pSocketEngine.connectToPeerIp(parts[0], int.tryParse(parts[1]) ?? P2pSocketEngine.tcpPort);
+          }
         }
-      }
-      if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
-        unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
+        if (senderClientId.isNotEmpty && !_lanPeerClientIds.contains(senderClientId)) {
+          unawaited(_rtcP2pEngine?.ensureConnections(senderClientId));
+        }
       }
     } else if (type == 'file_chunk') {
       final fileId = packet['file_id'] ?? '';
@@ -1121,9 +1389,10 @@ class ChatScreenState extends State<ChatScreen> {
     };
     _recordFeedPacket(packet);
 
-    // Send directly via LAN/WebRTC; non-leaders delegate outside delivery to the LAN gateway leader.
+    // Send directly via LAN/WebRTC/Onion; non-leaders delegate outside delivery to the LAN gateway leader.
     final sentDirect = await _sendDirectAll(packet);
     final shouldUseCloud = widget.enableNetwork &&
+        (!_isOnionMode || ChatLogic.testRelayBus != null) &&
         (!sentDirect || (_isLanGateway && _hasCloudOnlyPeers));
     bool sentCloud = false;
     if (shouldUseCloud) {
@@ -1364,12 +1633,17 @@ class ChatScreenState extends State<ChatScreen> {
     _chunkStallTimers.clear();
     _subscription?.cancel();
     _cloudJoinFallbackTimer?.cancel();
+    _onionDialRetryTimer?.cancel();
     _socketStatusSub?.cancel();
     _socketMsgSub?.cancel();
     _rtcStatusSub?.cancel();
     _rtcMsgSub?.cancel();
     _swarmStatusSub?.cancel();
+    _torStatusSub?.cancel();
     unawaited(_swarmTrackerEngine?.dispose());
+    if (_ownsTorOnionEngine) {
+      unawaited(_torOnionEngine?.dispose());
+    }
     if (_ownsTorrentManager) {
       _torrentManager.dispose();
     }
@@ -1421,6 +1695,20 @@ class ChatScreenState extends State<ChatScreen> {
     String? senderClientId,
     Color? primaryAccent,
   }) {
+    if (_isOnionMode) {
+      if (isMe) return const Color(0xFF1A1A22);
+      if (sender == 'System') return const Color(0xFF121218);
+      const onionPeerPalette = [
+        Color(0xFF16161C),
+        Color(0xFF191923),
+        Color(0xFF1B1A24),
+        Color(0xFF151920),
+      ];
+      final key = (senderClientId != null && senderClientId.isNotEmpty)
+          ? senderClientId
+          : sender;
+      return onionPeerPalette[_fnv1aHash(key) % onionPeerPalette.length];
+    }
     if (isMe) {
       if (primaryAccent != null) {
         return Color.lerp(primaryAccent, Colors.black, 0.45)!;
@@ -1491,11 +1779,15 @@ class ChatScreenState extends State<ChatScreen> {
             Text(
               _connectionStatusText,
               style: TextStyle(
-                color: (_connectionStatusText.contains("DIRECT") ||
-                        _connectionStatusText.contains("LAN") ||
-                        _connectionStatusText.contains("SWARM TRACKER"))
-                    ? const Color(0xFF00FF66)
-                    : const Color(0xFF4CAF50),
+                color: _isOnionMode
+                    ? (_connectionStatusText.contains("P2P") || _connectionStatusText.contains("READY")
+                        ? const Color(0xFFB8C4BB)
+                        : const Color(0xFF8C8C9E))
+                    : ((_connectionStatusText.contains("DIRECT") ||
+                            _connectionStatusText.contains("LAN") ||
+                            _connectionStatusText.contains("SWARM TRACKER"))
+                        ? const Color(0xFF00FF66)
+                        : const Color(0xFF4CAF50)),
                 fontSize: 10,
                 fontWeight: FontWeight.bold,
               ),
@@ -1503,15 +1795,29 @@ class ChatScreenState extends State<ChatScreen> {
           ],
         ),
         actions: [
+          if (_isOnionMode)
+            IconButton(
+              tooltip: 'Onion Peer Address',
+              icon: Icon(Icons.vpn_lock, color: secondaryAccent, size: 20),
+              onPressed: _showOnionPeerDialog,
+            ),
           IconButton(
             tooltip: 'Copy Room Magnet Link',
             icon: Icon(Icons.link, color: secondaryAccent, size: 20),
             onPressed: () {
-              final magnet = ChatLogic.buildMagnetUri(widget.roomPin);
+              final magnet = ChatLogic.buildMagnetUri(
+                widget.roomPin,
+                includeTrackers: !_isOnionMode,
+                onionEndpoint: _isOnionMode ? _torOnionEngine?.localOnionEndpoint : null,
+              );
               Clipboard.setData(ClipboardData(text: magnet));
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('🧲 Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!'),
+                  content: Text(
+                    _isOnionMode
+                        ? '🧅 Onion Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!'
+                        : '🧲 Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!',
+                  ),
                 ),
               );
             },
@@ -1520,7 +1826,9 @@ class ChatScreenState extends State<ChatScreen> {
             padding: const EdgeInsets.only(right: 8.0),
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFD32F2F),
+                backgroundColor: _isOnionMode
+                    ? const Color(0xFF3E1919)
+                    : const Color(0xFFD32F2F),
                 foregroundColor: Colors.white,
               ),
               onPressed: widget.onExit,

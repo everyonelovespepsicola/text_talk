@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'chat_logic.dart';
+import 'tor_onion_engine_io.dart';
 
 enum SocketConnectionType {
   localWifiSocket,
@@ -17,6 +18,8 @@ class P2pSocketEngine {
   ServerSocket? _tcpServer;
   final List<Socket> _activePeerSockets = [];
   final Map<Socket, String> _socketToClientId = {};
+  final Map<Socket, StreamSubscription<Uint8List>> _socketSubscriptions = {};
+  final Map<String, Socket> _connectedOnionTargets = {};
   Timer? _beaconTimer;
 
   String? _myLocalIp;
@@ -26,6 +29,7 @@ class P2pSocketEngine {
   String _myClientId = "";
   int _boundTcpPort = tcpPort;
   int _configuredUdpPort = udpPort;
+  bool _loopbackOnlyMode = false;
   bool _disposed = false;
 
   SocketConnectionType _connectionType = SocketConnectionType.cloudRelay;
@@ -184,7 +188,7 @@ class P2pSocketEngine {
     return false;
   }
 
-  /// Initializes local Wi-Fi direct socket server, UDP discovery, and async STUN probe.
+  /// Initializes local Wi-Fi direct socket server (or loopback-only TCP server for Tor Onion Mode).
   Future<void> initSession(
     String roomPin,
     String myHandle, {
@@ -193,20 +197,22 @@ class P2pSocketEngine {
     int? udpPortOverride,
     bool enableBroadcast = true,
     bool enableStunProbe = true,
+    bool loopbackOnly = false,
   }) async {
     _activeRoomPin = roomPin.trim();
     _myHandle = myHandle;
     _myClientId = (clientId ?? ChatLogic.myClientId).trim();
     _boundTcpPort = tcpPortOverride ?? tcpPort;
     _configuredUdpPort = udpPortOverride ?? udpPort;
-    _myLocalIp = await _getLocalIpAddress();
+    _loopbackOnlyMode = loopbackOnly;
+    _myLocalIp = loopbackOnly ? '127.0.0.1' : await _getLocalIpAddress();
 
-    if (enableStunProbe) {
+    if (enableStunProbe && !loopbackOnly) {
       unawaited(discoverPublicNatCandidate());
     }
 
-    await _startTcpServer(shared: tcpPortOverride == null);
-    if (enableBroadcast) {
+    await _startTcpServer(shared: tcpPortOverride == null, loopbackOnly: loopbackOnly);
+    if (enableBroadcast && !loopbackOnly) {
       await _startUdpBeaconListener();
       _startBeaconBroadcaster();
     }
@@ -235,12 +241,15 @@ class P2pSocketEngine {
     return null;
   }
 
-  Future<void> _startTcpServer({bool shared = true}) async {
+  Future<void> _startTcpServer({bool shared = true, bool loopbackOnly = false}) async {
     try {
-      _tcpServer = await ServerSocket.bind(InternetAddress.anyIPv4, _boundTcpPort, shared: shared);
+      final bindAddr = loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4;
+      _tcpServer = await ServerSocket.bind(bindAddr, _boundTcpPort, shared: shared);
       _boundTcpPort = _tcpServer!.port;
       _tcpServer?.listen((Socket clientSocket) {
-        _handleNewSocketConnection(clientSocket);
+        final allowLoopbackDup =
+            _loopbackOnlyMode && clientSocket.remoteAddress.address == '127.0.0.1';
+        _handleNewSocketConnection(clientSocket, allowDuplicateIp: allowLoopbackDup);
       });
     } catch (_) {}
   }
@@ -314,22 +323,86 @@ class P2pSocketEngine {
     } catch (_) {}
   }
 
-  void _handleNewSocketConnection(Socket socket, {bool allowDuplicateIp = false}) {
+  /// Dials a peer `.onion:port` through a local Tor SOCKS5 proxy and joins it to the P2P socket mesh.
+  Future<bool> connectToOnionPeer(
+    String onionHost,
+    int peerPort, {
+    required int socksPort,
+    String socksHost = '127.0.0.1',
+    Duration timeout = const Duration(seconds: 40),
+  }) async {
+    if (_disposed || socksPort <= 0) return false;
+    final cleanHost = onionHost.trim().toLowerCase();
+    final targetKey = '$cleanHost:$peerPort';
+    if (_connectedOnionTargets.containsKey(targetKey)) {
+      return true;
+    }
+
+    try {
+      final conn = await TorOnionEngine.dialSocks5(
+        proxyHost: socksHost,
+        proxyPort: socksPort,
+        targetHost: cleanHost,
+        targetPort: peerPort,
+        timeout: timeout,
+      );
+      if (_disposed) {
+        await conn.subscription.cancel();
+        conn.socket.destroy();
+        return false;
+      }
+      _handleNewSocketConnection(
+        conn.socket,
+        allowDuplicateIp: true,
+        existingSub: conn.subscription,
+        initialBytes: conn.initialBytes,
+        onionTargetKey: targetKey,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _handleNewSocketConnection(
+    Socket socket, {
+    bool allowDuplicateIp = false,
+    StreamSubscription<Uint8List>? existingSub,
+    List<int>? initialBytes,
+    String? onionTargetKey,
+  }) {
     if (_disposed) {
+      unawaited(existingSub?.cancel());
       socket.destroy();
       return;
     }
 
     final remoteIp = socket.remoteAddress.address;
     final remotePort = socket.remotePort;
-    final exists = _activePeerSockets.any((s) =>
-        allowDuplicateIp ? (s.remoteAddress.address == remoteIp && s.remotePort == remotePort) : (s.remoteAddress.address == remoteIp));
+    final localPort = socket.port;
+    final bool exists;
+    if (onionTargetKey != null) {
+      exists = _connectedOnionTargets.containsKey(onionTargetKey);
+    } else if (allowDuplicateIp) {
+      exists = _activePeerSockets.any(
+        (s) =>
+            s.remoteAddress.address == remoteIp &&
+            s.remotePort == remotePort &&
+            s.port == localPort,
+      );
+    } else {
+      exists = _activePeerSockets.any((s) => s.remoteAddress.address == remoteIp);
+    }
     if (exists) {
+      unawaited(existingSub?.cancel());
       socket.destroy();
       return;
     }
 
     _activePeerSockets.add(socket);
+    if (onionTargetKey != null) {
+      _connectedOnionTargets[onionTargetKey] = socket;
+    }
     _connectionType = SocketConnectionType.localWifiSocket;
     _emitStatus(connectionStatusText);
 
@@ -345,62 +418,80 @@ class P2pSocketEngine {
     }
 
     final rxBytes = <int>[];
-    socket.listen(
-      (data) {
-        try {
-          rxBytes.addAll(data);
-          while (rxBytes.isNotEmpty) {
-            if (rxBytes.length >= 4 &&
-                rxBytes[0] == 0x54 &&
-                rxBytes[1] == 0x54 &&
-                rxBytes[2] == 0x46 &&
-                rxBytes[3] == 0x52) {
-              if (rxBytes.length < 8) break;
-              final header = Uint8List.fromList(rxBytes.sublist(4, 8));
-              final frameLen = ByteData.sublistView(header).getUint32(0, Endian.big);
-              if (rxBytes.length < 8 + frameLen) break;
-              final frameBytes = Uint8List.fromList(rxBytes.sublist(8, 8 + frameLen));
-              rxBytes.removeRange(0, 8 + frameLen);
-              final decoded = ChatLogic.decodeBinaryPacketFrame(frameBytes);
-              if (decoded != null) {
-                final cid = (decoded['client_id'] ?? '').toString().trim();
+    void handleChunk(List<int> data) {
+      try {
+        rxBytes.addAll(data);
+        while (rxBytes.isNotEmpty) {
+          if (rxBytes.length >= 4 &&
+              rxBytes[0] == 0x54 &&
+              rxBytes[1] == 0x54 &&
+              rxBytes[2] == 0x46 &&
+              rxBytes[3] == 0x52) {
+            if (rxBytes.length < 8) break;
+            final header = Uint8List.fromList(rxBytes.sublist(4, 8));
+            final frameLen = ByteData.sublistView(header).getUint32(0, Endian.big);
+            if (rxBytes.length < 8 + frameLen) break;
+            final frameBytes = Uint8List.fromList(rxBytes.sublist(8, 8 + frameLen));
+            rxBytes.removeRange(0, 8 + frameLen);
+            final decoded = ChatLogic.decodeBinaryPacketFrame(frameBytes);
+            if (decoded != null) {
+              final cid = (decoded['client_id'] ?? '').toString().trim();
+              if (cid.isNotEmpty && cid != _myClientId && _socketToClientId[socket] != cid) {
+                _socketToClientId[socket] = cid;
+                _emitStatus(connectionStatusText);
+              }
+              _emitMessage(decoded);
+            }
+          } else {
+            final nl = rxBytes.indexOf(0x0A);
+            if (nl == -1) break;
+            final lineBytes = rxBytes.sublist(0, nl);
+            rxBytes.removeRange(0, nl + 1);
+            final trimmed = utf8.decode(lineBytes, allowMalformed: true).trim();
+            if (trimmed.isEmpty) continue;
+            try {
+              final jsonDict = jsonDecode(trimmed);
+              if (jsonDict is Map<String, dynamic>) {
+                final cid = (jsonDict['client_id'] ?? '').toString().trim();
                 if (cid.isNotEmpty && cid != _myClientId && _socketToClientId[socket] != cid) {
                   _socketToClientId[socket] = cid;
                   _emitStatus(connectionStatusText);
                 }
-                _emitMessage(decoded);
+                if (jsonDict['type'] == '_lan_hello') continue;
+                _emitMessage(jsonDict);
               }
-            } else {
-              final nl = rxBytes.indexOf(0x0A);
-              if (nl == -1) break;
-              final lineBytes = rxBytes.sublist(0, nl);
-              rxBytes.removeRange(0, nl + 1);
-              final trimmed = utf8.decode(lineBytes, allowMalformed: true).trim();
-              if (trimmed.isEmpty) continue;
-              try {
-                final jsonDict = jsonDecode(trimmed);
-                if (jsonDict is Map<String, dynamic>) {
-                  final cid = (jsonDict['client_id'] ?? '').toString().trim();
-                  if (cid.isNotEmpty && cid != _myClientId && _socketToClientId[socket] != cid) {
-                    _socketToClientId[socket] = cid;
-                    _emitStatus(connectionStatusText);
-                  }
-                  if (jsonDict['type'] == '_lan_hello') continue;
-                  _emitMessage(jsonDict);
-                }
-              } catch (_) {}
-            }
+            } catch (_) {}
           }
-        } catch (_) {}
-      },
-      onDone: () => _handleSocketDisconnected(socket),
-      onError: (_) => _handleSocketDisconnected(socket),
-    );
+        }
+      } catch (_) {}
+    }
+
+    if (existingSub != null) {
+      _socketSubscriptions[socket] = existingSub;
+      existingSub.onData(handleChunk);
+      existingSub.onDone(() => _handleSocketDisconnected(socket));
+      existingSub.onError((_) => _handleSocketDisconnected(socket));
+      if (initialBytes != null && initialBytes.isNotEmpty) {
+        handleChunk(initialBytes);
+      }
+    } else {
+      final sub = socket.listen(
+        handleChunk,
+        onDone: () => _handleSocketDisconnected(socket),
+        onError: (_) => _handleSocketDisconnected(socket),
+      );
+      _socketSubscriptions[socket] = sub;
+    }
   }
 
   void _handleSocketDisconnected(Socket socket) {
     _activePeerSockets.remove(socket);
     _socketToClientId.remove(socket);
+    _connectedOnionTargets.removeWhere((_, s) => s == socket);
+    final sub = _socketSubscriptions.remove(socket);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
     try {
       socket.destroy();
     } catch (_) {}
@@ -453,6 +544,11 @@ class P2pSocketEngine {
     _disposed = true;
     _beaconTimer?.cancel();
     _udpSocket?.close();
+    for (final sub in List<StreamSubscription<Uint8List>>.from(_socketSubscriptions.values)) {
+      unawaited(sub.cancel());
+    }
+    _socketSubscriptions.clear();
+    _connectedOnionTargets.clear();
     for (final s in List<Socket>.from(_activePeerSockets)) {
       try {
         s.destroy();

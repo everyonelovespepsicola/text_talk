@@ -20,6 +20,7 @@ import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/swarm_tracker_engine.dart';
 import 'package:text_talk_flutter/swarm_ws.dart';
 import 'package:text_talk_flutter/theme_engine.dart';
+import 'package:text_talk_flutter/tor_onion_engine_io.dart';
 import 'package:text_talk_flutter/torrents_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
@@ -2222,6 +2223,198 @@ void main() {
     await peer.clearSession();
     restartedSession.dispose();
     peer.dispose();
+  });
+
+  testWidgets('Dark-on-dark Onion theme override preserves underlying city theme', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      ChatLogic.keySelectedCityTheme: 'Paris Twilight',
+      ChatLogic.keyOnionMode: false,
+    });
+
+    await tester.pumpWidget(const TextTalkApp());
+    await tester.pumpAndSettle();
+
+    final paris = ThemeEngine.getThemeByName('Paris Twilight');
+    MaterialApp app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.theme!.scaffoldBackgroundColor, paris.backgroundColor);
+
+    await tester.tap(find.text('[SETTINGS]'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('DARK WEB ONION MODE'), findsOneWidget);
+    final onionSwitchFinder = find.byType(Switch).first;
+    await tester.tap(onionSwitchFinder);
+    await tester.pumpAndSettle();
+
+    app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.theme!.scaffoldBackgroundColor, ThemeEngine.onionStealthTheme.backgroundColor);
+    expect(app.theme!.cardColor, ThemeEngine.onionStealthTheme.cardColor);
+    expect(app.theme!.colorScheme.primary, ThemeEngine.onionStealthTheme.primaryAccent);
+    expect(await ChatLogic.loadThemeCity(), 'Paris Twilight');
+    expect(await ChatLogic.loadOnionMode(), isTrue);
+
+    // Turning Onion Mode back off restores the preserved city theme cleanly.
+    await tester.tap(onionSwitchFinder);
+    await tester.pumpAndSettle();
+
+    app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.theme!.scaffoldBackgroundColor, paris.backgroundColor);
+    expect(await ChatLogic.loadOnionMode(), isFalse);
+  });
+
+  test('Room magnet encodes and parses v3 .onion endpoints cleanly', () {
+    const onionHost = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion';
+    expect(ChatLogic.isValidOnionHost(onionHost), isTrue);
+    expect(ChatLogic.isValidOnionHost('short.onion'), isFalse);
+    expect(ChatLogic.isOnionRelayUrl('http://$onionHost:8080'), isTrue);
+
+    final parsedEp = ChatLogic.parseOnionEndpoint('$onionHost:9001');
+    expect(parsedEp, isNotNull);
+    expect(parsedEp!.host, onionHost);
+    expect(parsedEp.port, 9001);
+
+    final magnet = ChatLogic.buildMagnetUri(
+      'darkroom:918273',
+      includeTrackers: false,
+      onionEndpoint: '$onionHost:8889',
+    );
+    expect(magnet.contains('tr='), isFalse);
+    expect(magnet.contains(onionHost), isFalse);
+
+    final parsed = ChatLogic.parseMagnetUri(magnet);
+    expect(parsed, isNotNull);
+    expect(parsed!.roomKey, 'darkroom:918273');
+    expect(parsed.trackers, isEmpty);
+    expect(parsed.onionEndpoint, '$onionHost:8889');
+  });
+
+  test('TorOnionEngine SOCKS5 + P2pSocketEngine handles multiple .onion peers and trailing bytes', () async {
+    const onionA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion';
+    const onionB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.onion';
+    final requestedTargets = <String>[];
+    final clientSockets = <Socket>[];
+
+    final socksProxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    socksProxy.listen((conn) {
+      clientSockets.add(conn);
+      final buf = <int>[];
+      int stage = 0;
+      conn.listen((data) {
+        buf.addAll(data);
+        if (stage == 0 && buf.length >= 3) {
+          expect(buf.sublist(0, 3), [0x05, 0x01, 0x00]);
+          buf.removeRange(0, 3);
+          stage = 1;
+          conn.add(const [0x05, 0x00]);
+        }
+        if (stage == 1 && buf.length >= 5) {
+          final hostLen = buf[4];
+          if (buf.length >= 5 + hostLen + 2) {
+            final host = utf8.decode(buf.sublist(5, 5 + hostLen));
+            final port = (buf[5 + hostLen] << 8) | buf[5 + hostLen + 1];
+            requestedTargets.add('$host:$port');
+            buf.removeRange(0, 5 + hostLen + 2);
+            stage = 2;
+            // Reply OK + trailing JSON message packed in the exact same write burst.
+            final trailing = utf8.encode(
+              '${jsonEncode({"type": "text", "client_id": "remote_$host", "text": "hi-from-$host"})}\n',
+            );
+            conn.add(Uint8List.fromList([
+              0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x22, 0xB9,
+              ...trailing,
+            ]));
+          }
+        }
+      });
+    });
+
+    final receivedTexts = <String>[];
+    final engine = P2pSocketEngine();
+    final msgSub = engine.onP2pMessage.listen((pkt) {
+      if (pkt['text'] != null) {
+        receivedTexts.add(pkt['text'].toString());
+      }
+    });
+
+    await engine.initSession(
+      'oniontest:111111',
+      'LocalNode',
+      clientId: 'local_onion_client',
+      tcpPortOverride: 0,
+      enableBroadcast: false,
+      enableStunProbe: false,
+      loopbackOnly: true,
+    );
+
+    expect(await engine.connectToOnionPeer(onionA, 8889, socksPort: socksProxy.port), isTrue);
+    expect(await engine.connectToOnionPeer(onionB, 8889, socksPort: socksProxy.port), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    expect(requestedTargets, ['$onionA:8889', '$onionB:8889']);
+    expect(engine.activePeerCount, 2);
+    expect(receivedTexts, containsAll(['hi-from-$onionA', 'hi-from-$onionB']));
+
+    // Verify cookie ControlPort client against a local ControlPort server.
+    final tempCookie = File('${Directory.systemTemp.path}/tt_test_cookie_${DateTime.now().microsecondsSinceEpoch}');
+    await tempCookie.writeAsBytes(const [0xDE, 0xAD, 0xBE, 0xEF]);
+    final ctrlServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final seenCtrlCmds = <String>[];
+    ctrlServer.listen((c) {
+      c.listen((d) {
+        for (final line in utf8.decode(d).split(RegExp(r'\r?\n'))) {
+          final t = line.trim();
+          if (t.isEmpty) continue;
+          seenCtrlCmds.add(t);
+          if (t.startsWith('AUTHENTICATE')) {
+            c.write('250 OK\r\n');
+          } else if (t.startsWith('ADD_ONION')) {
+            c.write('250-ServiceID=cccccccccccccccccccccccccccccccccccccccccccccccccccccccc\r\n');
+            c.write('250 OK\r\n');
+          }
+        }
+      });
+    });
+
+    final reply = await TorOnionEngine.sendControlCommand(
+      host: '127.0.0.1',
+      port: ctrlServer.port,
+      cookieFilePath: tempCookie.path,
+      command: 'ADD_ONION NEW:ED25519-V3 Flags=Detach Port=8889,127.0.0.1:${engine.boundTcpPort}',
+    );
+    expect(seenCtrlCmds.first, 'AUTHENTICATE deadbeef');
+    expect(reply.first, contains('ServiceID='));
+
+    await msgSub.cancel();
+    engine.dispose();
+    for (final s in clientSockets) {
+      s.destroy();
+    }
+    await socksProxy.close();
+    await ctrlServer.close();
+    if (await tempCookie.exists()) {
+      await tempCookie.delete();
+    }
+  });
+
+  testWidgets('ChatScreen Onion Mode exposes peer .onion controls and suppresses WebRTC', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
+        home: ChatScreen(
+          handle: 'Ghost',
+          roomPin: 'shadow:777777',
+          enableNetwork: false,
+          onionMode: true,
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byIcon(Icons.vpn_lock), findsOneWidget);
+    expect(find.textContaining('TOR'), findsOneWidget);
+    final chatState = tester.state<ChatScreenState>(find.byType(ChatScreen));
+    expect(chatState.debugConnectionStatusText, contains('🧅'));
   });
 }
 

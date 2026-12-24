@@ -18,6 +18,9 @@ bin/texttalk-test-*/
 rustdesk/
 onion_poc/bin/
 onion_poc/work/
+.tor-cache/
+flutter_tak/android/app/src/main/jniLibs/**/libTor.so
+flutter_tak/windows/tor/
 __pycache__/
 *.pyc
 *.tar.gz

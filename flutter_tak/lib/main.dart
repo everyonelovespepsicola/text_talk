@@ -42,6 +42,7 @@ class TextTalkApp extends StatefulWidget {
 
 class _TextTalkAppState extends State<TextTalkApp> {
   DarkThemePalette _activePalette = ThemeEngine.themes[0];
+  bool _onionMode = false;
 
   @override
   void initState() {
@@ -51,9 +52,11 @@ class _TextTalkAppState extends State<TextTalkApp> {
 
   Future<void> _loadSavedTheme() async {
     final city = await ChatLogic.loadThemeCity();
+    final onionMode = await ChatLogic.loadOnionMode();
     if (!mounted) return;
     setState(() {
       _activePalette = ThemeEngine.getThemeByName(city);
+      _onionMode = onionMode;
     });
   }
 
@@ -64,15 +67,26 @@ class _TextTalkAppState extends State<TextTalkApp> {
     ChatLogic.saveThemeCity(city);
   }
 
+  void _changeOnionMode(bool enabled) {
+    setState(() {
+      _onionMode = enabled;
+    });
+    ChatLogic.saveOnionMode(enabled);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final effectivePalette =
+        _onionMode ? ThemeEngine.onionStealthTheme : _activePalette;
     return MaterialApp(
       title: 'TextTalk E2EE Mobile Chat',
       debugShowCheckedModeBanner: false,
-      theme: ThemeEngine.buildTheme(_activePalette),
+      theme: ThemeEngine.buildTheme(effectivePalette),
       home: MainTabShell(
-        activePalette: _activePalette,
+        activePalette: effectivePalette,
+        onionMode: _onionMode,
         onThemeCityChanged: _changeThemeCity,
+        onOnionModeChanged: _changeOnionMode,
       ),
     );
   }
@@ -80,12 +94,16 @@ class _TextTalkAppState extends State<TextTalkApp> {
 
 class MainTabShell extends StatefulWidget {
   final DarkThemePalette activePalette;
+  final bool onionMode;
   final Function(String city) onThemeCityChanged;
+  final Function(bool enabled)? onOnionModeChanged;
 
   const MainTabShell({
     Key? key,
     required this.activePalette,
+    this.onionMode = false,
     required this.onThemeCityChanged,
+    this.onOnionModeChanged,
   }) : super(key: key);
 
   @override
@@ -102,6 +120,17 @@ class _MainTabShellState extends State<MainTabShell> {
   String _activeRoomPin = "";
   bool _inActiveChatSession = false;
   String _activeRelayUrl = ChatLogic.defaultRelay;
+
+  @override
+  void didUpdateWidget(covariant MainTabShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onionMode != widget.onionMode && _inActiveChatSession) {
+      unawaited(_torrentManager.clearSession());
+      setState(() {
+        _inActiveChatSession = false;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -150,13 +179,18 @@ class _MainTabShellState extends State<MainTabShell> {
   @override
   Widget build(BuildContext context) {
     final List<Widget> pages = [
-      ConnectionScreen(key: _connectionKey, onConnect: _startChatSession),
+      ConnectionScreen(
+        key: _connectionKey,
+        onionMode: widget.onionMode,
+        onConnect: _startChatSession,
+      ),
       _inActiveChatSession
           ? ChatScreen(
               key: _chatKey,
               handle: _activeHandle,
               roomPin: _activeRoomPin,
               relayUrl: _activeRelayUrl,
+              onionMode: widget.onionMode,
               torrentManager: _torrentManager,
               onOpenTorrentsTab: () => _switchTab(2),
               onExit: _exitChatSession,
@@ -195,6 +229,8 @@ class _MainTabShellState extends State<MainTabShell> {
           : const SizedBox.shrink(),
       _visitedTabs.contains(3)
           ? SettingsScreen(
+              onionMode: widget.onionMode,
+              onOnionModeChanged: widget.onOnionModeChanged,
               onSettingsChanged: () {
                 dynamic state = _connectionKey.currentState;
                 state?.refreshSavedData();

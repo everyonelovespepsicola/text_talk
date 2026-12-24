@@ -2,7 +2,8 @@
 # TEXTTALK E2EE - FLUTTER AUTOMATED BUILD ORCHESTRATOR
 # ==================================================
 param(
-    [string]$VersionChoice = ""
+    [string]$VersionChoice = "",
+    [switch]$SkipTor
 )
 
 $ErrorActionPreference = "Stop"
@@ -129,6 +130,14 @@ if (-not (Test-Path "$SCRIPT_DIR\android")) {
 Write-Host "[4/5] Resolving Dart Package Dependencies..." -ForegroundColor Yellow
 flutter pub get
 
+# 4.5 Fetch & Stage Tor Daemon Binaries (gitignored, multi-mirror failover)
+$FETCH_TOR_PS1 = Join-Path $SCRIPT_DIR "fetch_tor.ps1"
+$STAGED_TOR_EXE = Join-Path (Split-Path -Parent $SCRIPT_DIR) ".tor-cache\staged\windows\tor.exe"
+if (-not $SkipTor -and (Test-Path $FETCH_TOR_PS1)) {
+    Write-Host "[4.5/5] Staging Tor Daemon Binaries (Android jniLibs & Windows)..." -ForegroundColor Yellow
+    & $FETCH_TOR_PS1 -Target all
+}
+
 # 5. Compile Native Android APK (Release AOT + ABI Splits), Windows EXE & Web HTML Packages
 Write-Host "[5/5] Compiling Android Release APKs, Windows EXE & Web HTML Packages..." -ForegroundColor Yellow
 if (-not (Test-Path $BIN_OUT)) { New-Item -ItemType Directory -Path $BIN_OUT -Force }
@@ -189,6 +198,10 @@ if (Test-Path $BUILT_EXE_DIR) {
         Remove-Item -Path "$TARGET_EXE_DIR\data\flutter_assets" -Recurse -Force
     }
     Copy-Item -Path "$BUILT_EXE_DIR\*" -Destination $TARGET_EXE_DIR -Recurse -Force
+    if (-not $SkipTor -and (Test-Path $STAGED_TOR_EXE)) {
+        Copy-Item -Path $STAGED_TOR_EXE -Destination (Join-Path $TARGET_EXE_DIR "tor.exe") -Force
+        Write-Host "    [+] Bundled Windows tor.exe alongside text_talk_flutter.exe" -ForegroundColor Green
+    }
 }
 
 if (Test-Path $BUILT_WEB_DIR) {

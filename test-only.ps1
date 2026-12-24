@@ -13,7 +13,8 @@ param(
 
     [switch]$SkipAnalyze,
     [switch]$SkipFlutterTest,
-    [switch]$SkipSelfTest
+    [switch]$SkipSelfTest,
+    [switch]$SkipTor
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +67,15 @@ try {
     $modeFlag = if ($BuildMode -eq "Debug") { "--debug" } else { "--release" }
     $testDefines = @("--dart-define=TEXTTALK_TEST_MODE=true")
 
+    if (-not $SkipTor -and $Platform -ne "web") {
+        $fetchTorScript = Join-Path $FLUTTER_DIR "fetch_tor.ps1"
+        if (Test-Path $fetchTorScript) {
+            $torTarget = if ($Platform -eq "all") { "all" } elseif ($Platform -eq "apk") { "android" } else { "windows" }
+            & $fetchTorScript -Target $torTarget
+            if ($LASTEXITCODE -ne 0) { throw "fetch_tor.ps1 failed." }
+        }
+    }
+
     Write-Host "`n[4/5] Building test-instrumented app ($Platform, $BuildMode, TEXTTALK_TEST_MODE=true)..." -ForegroundColor Yellow
 
     if ($Platform -eq "windows" -or $Platform -eq "all") {
@@ -83,6 +93,10 @@ try {
         if (Test-Path $targetWinDir) { Remove-Item -Path $targetWinDir -Recurse -Force }
         New-Item -ItemType Directory -Path $targetWinDir -Force | Out-Null
         Copy-Item -Path "$builtWinDir\*" -Destination $targetWinDir -Recurse -Force
+        $stagedTorExe = Join-Path $REPO_ROOT ".tor-cache\staged\windows\tor.exe"
+        if (-not $SkipTor -and (Test-Path $stagedTorExe)) {
+            Copy-Item -Path $stagedTorExe -Destination (Join-Path $targetWinDir "tor.exe") -Force
+        }
         Write-Host "    [+] Windows Test Build: $targetWinDir\text_talk_flutter.exe" -ForegroundColor Green
     }
 

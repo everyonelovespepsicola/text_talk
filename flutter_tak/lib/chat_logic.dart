@@ -125,6 +125,8 @@ class ChatLogic {
   static const String keyHistorySince = "cloud_history_since";
   static const String keyUseSwarmTrackers = "use_swarm_trackers";
   static const String keyCustomSwarmTrackers = "custom_swarm_trackers";
+  static const String keyOnionMode = "dark_web_onion_mode";
+  static const String _keyRoomOnionSeedPrefix = "room_onion_seed_v1_";
   static const String defaultRelay = "https://ntfy.sh";
   static const String defaultRelayName = "Public Relay (ntfy.sh)";
   static const String defaultPublicKey = "";
@@ -457,6 +459,63 @@ class ChatLogic {
     );
   }
 
+  /// Whether Dark Web (.onion) mode is enabled (always false on Web builds).
+  static Future<bool> loadOnionMode() async {
+    if (kIsWeb) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(keyOnionMode) ?? false;
+  }
+
+  static Future<void> saveOnionMode(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(keyOnionMode, kIsWeb ? false : enabled);
+  }
+
+  /// Validates a v3 `.onion` hostname (56-char base32 + `.onion`).
+  static bool isValidOnionHost(String host) {
+    final clean = host.trim().toLowerCase();
+    return RegExp(r'^[a-z2-7]{56}\.onion$').hasMatch(clean);
+  }
+
+  /// Parses `<host>.onion` or `<host>.onion:<port>` into host + port (default 8889).
+  static ({String host, int port})? parseOnionEndpoint(String raw, {int defaultPort = 8889}) {
+    final clean = raw.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    final parts = clean.split(':');
+    if (parts.length > 2) return null;
+    final host = parts[0].trim();
+    if (!isValidOnionHost(host)) return null;
+    final port = parts.length == 2 ? (int.tryParse(parts[1].trim()) ?? 0) : defaultPort;
+    if (port <= 0 || port > 65535) return null;
+    return (host: host, port: port);
+  }
+
+  /// Returns true if a custom HTTP/HTTPS URL points at an `.onion` hidden service host.
+  static bool isOnionRelayUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    return uri != null && uri.host.toLowerCase().endsWith('.onion');
+  }
+
+  /// Persists the most recent remote `.onion:port` peer endpoint discovered for a room.
+  static Future<void> saveRoomOnionPeer(String roomKey, String? endpoint) async {
+    final parsed = endpoint == null ? null : parseOnionEndpoint(endpoint);
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomOnionSeedPrefix${getTopicHash(roomKey)}';
+    if (parsed == null) {
+      await prefs.remove(key);
+      return;
+    }
+    await prefs.setString(key, '${parsed.host}:${parsed.port}');
+  }
+
+  static Future<String?> loadRoomOnionPeer(String roomKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomOnionSeedPrefix${getTopicHash(roomKey)}';
+    final saved = (prefs.getString(key) ?? '').trim();
+    final parsed = parseOnionEndpoint(saved);
+    return parsed == null ? null : '${parsed.host}:${parsed.port}';
+  }
+
   static Future<SecretKey> _deriveRoomKey(String pin) async {
     final cleanPin = pin.trim();
     final cached = _derivedKeyCache[cleanPin];
@@ -665,6 +724,7 @@ class ChatLogic {
   }
 
   static final String _magnetSecretParamKey = _encodeReversedBase64Url('x.tt');
+  static final String _magnetOnionParamKey = _encodeReversedBase64Url('x.on');
   static final String _magnetDisplayLabel = _encodeReversedBase64Url('texttalk-room');
 
   static String _encodeMagnetRoomSecret(String roomKey) {
@@ -684,24 +744,36 @@ class ChatLogic {
     String roomKey, {
     List<String>? trackers,
     bool includeRoomSecret = true,
+    bool includeTrackers = true,
+    String? onionEndpoint,
   }) {
     final cleanKey = roomKey.trim();
     final hashHex = getSwarmInfoHashHex(cleanKey);
-    final trList = (trackers != null && trackers.isNotEmpty)
-        ? trackers
-        : defaultSwarmTrackers;
+    final trList = includeTrackers
+        ? ((trackers != null && trackers.isNotEmpty) ? trackers : defaultSwarmTrackers)
+        : const <String>[];
+    final parsedOnion =
+        onionEndpoint == null ? null : parseOnionEndpoint(onionEndpoint);
     final params = <String>[
       'xt=urn:btih:$hashHex',
       'dn=$_magnetDisplayLabel',
       if (includeRoomSecret && cleanKey.isNotEmpty)
         '$_magnetSecretParamKey=${_encodeMagnetRoomSecret(cleanKey)}',
+      if (parsedOnion != null)
+        '$_magnetOnionParamKey=${_encodeMagnetRoomSecret("${parsedOnion.host}:${parsedOnion.port}")}',
       for (final tr in trList) 'tr=${Uri.encodeQueryComponent(tr)}',
     ];
     return 'magnet:?${params.join('&')}';
   }
 
   /// Parses a TextTalk Magnet URI. Returns null if not a room magnet URI.
-  static ({String roomKey, String roomName, String pin, List<String> trackers})?
+  static ({
+    String roomKey,
+    String roomName,
+    String pin,
+    List<String> trackers,
+    String? onionEndpoint,
+  })?
       parseMagnetUri(String raw) {
     final magnetMatch = RegExp(r'magnet:\?[^\s]+', caseSensitive: false).firstMatch(raw);
     if (magnetMatch == null) return null;
@@ -712,11 +784,21 @@ class ChatLogic {
       final multi = Uri(query: query).queryParametersAll;
       final rawSecret =
           (params[_magnetSecretParamKey] ?? params['x.tt'] ?? '').trim();
+      final rawOnion =
+          (params[_magnetOnionParamKey] ?? params['x.on'] ?? '').trim();
       final dn = (params['dn'] ?? '').trim();
       final trackers = (multi['tr'] ?? const <String>[])
           .map((e) => e.trim())
           .where((e) => e.startsWith('wss://') || e.startsWith('ws://'))
           .toList();
+      String? parsedOnion;
+      if (rawOnion.isNotEmpty) {
+        final decodedOnion = _decodeMagnetRoomSecret(rawOnion);
+        final valid = parseOnionEndpoint(decodedOnion);
+        if (valid != null) {
+          parsedOnion = '${valid.host}:${valid.port}';
+        }
+      }
       if (rawSecret.isNotEmpty) {
         final secretKey = _decodeMagnetRoomSecret(rawSecret);
         if (secretKey.isEmpty) return null;
@@ -726,6 +808,7 @@ class ChatLogic {
           roomName: parts.roomName.isNotEmpty ? parts.roomName : dn,
           pin: parts.pin,
           trackers: trackers,
+          onionEndpoint: parsedOnion,
         );
       }
       // File/Folder magnets carry xl= without a room secret x.tt= and must NOT open a fake chat room.

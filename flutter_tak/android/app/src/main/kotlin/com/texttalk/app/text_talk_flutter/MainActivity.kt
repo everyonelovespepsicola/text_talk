@@ -11,6 +11,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val filesChannel = "com.texttalk.app/files"
+    private val torChannel = "com.texttalk.app/tor"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -20,6 +21,15 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "openInExplorer") {
                     val path = call.argument<String>("path") ?: ""
                     result.success(openFilesExplorer(path))
+                } else {
+                    result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, torChannel)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "getNativeLibraryDir") {
+                    result.success(applicationInfo.nativeLibraryDir ?: "")
                 } else {
                     result.notImplemented()
                 }

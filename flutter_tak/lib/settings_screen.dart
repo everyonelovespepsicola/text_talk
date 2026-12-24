@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'chat_logic.dart';
 import 'platform_io.dart';
@@ -6,11 +7,15 @@ import 'theme_engine.dart';
 class SettingsScreen extends StatefulWidget {
   final VoidCallback? onSettingsChanged;
   final Function(String city)? onThemeCityChanged;
+  final bool onionMode;
+  final Function(bool enabled)? onOnionModeChanged;
 
   const SettingsScreen({
     Key? key,
     this.onSettingsChanged,
     this.onThemeCityChanged,
+    this.onionMode = false,
+    this.onOnionModeChanged,
   }) : super(key: key);
 
   @override
@@ -30,6 +35,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _pingStatus = "Click Ping to test relay";
   String _selectedPreset = _swarmAllPreset;
   bool _useSwarmTrackers = true;
+  bool _onionMode = false;
   bool _isScanningNodes = false;
   final Map<String, ({bool ok, String detail})> _scanResults = {};
 
@@ -61,10 +67,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final historySince = await ChatLogic.loadHistorySince();
     final useSwarm = await ChatLogic.loadUseSwarmTrackers();
     final trackers = await ChatLogic.loadSwarmTrackers();
+    final onionMode = await ChatLogic.loadOnionMode();
     if (!mounted) return;
     setState(() {
       _selectedCityTheme = themeCity;
       _useSwarmTrackers = useSwarm;
+      _onionMode = widget.onionMode || onionMode;
       _selectedNetworkMode = useSwarm ? "Swarm" : "HTTP";
       _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
@@ -201,6 +209,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('🟢 Active Relay Saved: $val ($url)')),
     );
+  }
+
+  Future<void> _toggleOnionMode(bool enabled) async {
+    if (kIsWeb && enabled) return;
+    setState(() => _onionMode = enabled);
+    await ChatLogic.saveOnionMode(enabled);
+    if (!mounted) return;
+    widget.onOnionModeChanged?.call(enabled);
+    widget.onSettingsChanged?.call();
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            enabled
+                ? '🧅 Dark Web Onion Mode ON — Dark Stealth Theme active; reconnect room to use .onion P2P'
+                : '🌐 Dark Web Onion Mode OFF — Restored $_selectedCityTheme theme',
+          ),
+        ),
+      );
   }
 
   Future<void> _toggleSwarmTrackers(bool enabled) async {
@@ -397,6 +425,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: secondaryAccent,
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // -1. Dark Web Tor Onion Mode & Stealth Theme Override Card
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12.0),
+                decoration: BoxDecoration(
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: _onionMode ? secondaryAccent : borderAccent,
+                    width: _onionMode ? 1.5 : 1,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '🧅 DARK WEB ONION MODE (TOR .ONION)',
+                            style: TextStyle(
+                              color: secondaryAccent,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            kIsWeb
+                                ? 'Not available in Web browsers (requires Windows or Android)'
+                                : 'Routes P2P over Tor v3 .onion sockets, blocks STUN/WebRTC leaks, and locks in the Dark-on-Dark Stealth Theme',
+                            style: const TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: kIsWeb ? false : _onionMode,
+                      onChanged: kIsWeb ? null : _toggleOnionMode,
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 14),
@@ -892,9 +965,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     Divider(color: borderAccent, height: 22),
-                    const Text(
-                      'Active App Theme Palette:',
-                      style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+                    Text(
+                      _onionMode
+                          ? 'Active App Theme Palette (Overridden by Onion Dark):'
+                          : 'Active App Theme Palette:',
+                      style: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
                     ),
                     const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
@@ -913,7 +988,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 child: Text('🏙️ ${t.name}'),
                               ))
                           .toList(),
-                      onChanged: _onThemeCitySelected,
+                      onChanged: _onionMode ? null : _onThemeCitySelected,
                     ),
                   ],
                 ),

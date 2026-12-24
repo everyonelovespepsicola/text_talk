@@ -5,8 +5,13 @@ import 'theme_engine.dart';
 
 class ConnectionScreen extends StatefulWidget {
   final Function(String handle, String pin) onConnect;
+  final bool onionMode;
 
-  const ConnectionScreen({Key? key, required this.onConnect}) : super(key: key);
+  const ConnectionScreen({
+    Key? key,
+    required this.onConnect,
+    this.onionMode = false,
+  }) : super(key: key);
 
   @override
   State<ConnectionScreen> createState() => _ConnectionScreenState();
@@ -20,7 +25,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   String _lastSavedRoomKey = "";
   String _activeRelayName = ChatLogic.defaultRelayName;
   bool _useSwarmTrackers = true;
+  bool _onionMode = false;
   List<String> _pendingMagnetTrackers = const [];
+  String? _pendingMagnetOnionPeer;
 
   @override
   void initState() {
@@ -45,11 +52,13 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final relayFuture = ChatLogic.loadActiveRelay();
     final peersFuture = ChatLogic.loadRecentPeers();
     final swarmFuture = ChatLogic.loadUseSwarmTrackers();
+    final onionFuture = ChatLogic.loadOnionMode();
 
     final savedConfig = await configFuture;
     final activeRelay = await relayFuture;
     final peers = await peersFuture;
     final useSwarm = await swarmFuture;
+    final onionMode = widget.onionMode || await onionFuture;
 
     if (savedConfig['user_name'] != null && savedConfig['user_name']!.isNotEmpty) {
       if (_handleController.text.isEmpty) {
@@ -61,6 +70,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         _recentPeers = peers;
         _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
         _useSwarmTrackers = useSwarm;
+        _onionMode = onionMode;
         _lastSavedRoomKey = (savedConfig['room_pin'] ?? '').trim();
       });
     }
@@ -119,6 +129,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     final parts = ChatLogic.splitRoomKey(parsed.roomKey);
     _pendingMagnetTrackers = parsed.trackers;
+    _pendingMagnetOnionPeer = parsed.onionEndpoint;
     setState(() {
       if (parts.roomName.isNotEmpty) {
         _roomNameController.text = parts.roomName;
@@ -132,11 +143,16 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       );
     });
     if (showFeedback && mounted) {
+      final hasOnion = parsed.onionEndpoint != null;
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(
           SnackBar(
-            content: Text('🧲 Unpacked Room: ${ChatLogic.formatRoomDisplay(parsed.roomKey)}'),
+            content: Text(
+              hasOnion
+                  ? '🧅 Unpacked Room + .onion peer: ${ChatLogic.formatRoomDisplay(parsed.roomKey)}'
+                  : '🧲 Unpacked Room: ${ChatLogic.formatRoomDisplay(parsed.roomKey)}',
+            ),
           ),
         );
     }
@@ -220,6 +236,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         if (parsedMagnet.trackers.isNotEmpty) {
           await ChatLogic.saveSwarmTrackers(parsedMagnet.trackers);
         }
+        if (parsedMagnet.onionEndpoint != null) {
+          await ChatLogic.saveRoomOnionPeer(roomKey, parsedMagnet.onionEndpoint);
+        }
       } else {
         final roomName = rawRoomInput;
         final pin = _pinController.text.trim();
@@ -235,9 +254,13 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           await ChatLogic.saveSwarmTrackers(_pendingMagnetTrackers);
         }
         roomKey = ChatLogic.composeRoomKey(roomName, pin);
+        if (_pendingMagnetOnionPeer != null) {
+          await ChatLogic.saveRoomOnionPeer(roomKey, _pendingMagnetOnionPeer);
+        }
       }
     }
     _pendingMagnetTrackers = const [];
+    _pendingMagnetOnionPeer = null;
 
     await ChatLogic.saveUserConfig(handle, roomKey);
     await ChatLogic.saveRecentPeer(roomKey);
@@ -287,9 +310,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final cardBg = theme.cardColor;
     final nestedBg = ThemeEngine.nestedSurface(context);
     final inputBg = ThemeEngine.inputSurface(context);
-    final transportTag = _useSwarmTrackers
-        ? '[SWARM P2P + LAN | RELAY BACKUP]'
-        : '[ONLINE: ${_activeRelayName.toUpperCase()}]';
+    final transportTag = (widget.onionMode || _onionMode)
+        ? '[🧅 DARK WEB ONION P2P | NO WEBRTC]'
+        : (_useSwarmTrackers
+            ? '[SWARM P2P + LAN | RELAY BACKUP]'
+            : '[ONLINE: ${_activeRelayName.toUpperCase()}]');
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,

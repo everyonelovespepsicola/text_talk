@@ -36,6 +36,15 @@ class P2pSocketEngine {
   ]) async =>
       false;
 
+  Future<bool> connectToOnionPeer(
+    String onionHost,
+    int peerPort, {
+    required int socksPort,
+    String socksHost = '127.0.0.1',
+    Duration timeout = const Duration(seconds: 40),
+  }) async =>
+      false;
+
   Future<void> initSession(
     String roomPin,
     String myHandle, {
@@ -44,6 +53,7 @@ class P2pSocketEngine {
     int? udpPortOverride,
     bool enableBroadcast = true,
     bool enableStunProbe = true,
+    bool loopbackOnly = false,
   }) async {}
 
   Future<bool> sendSocketData(Map<String, dynamic> packetDict) async => false;

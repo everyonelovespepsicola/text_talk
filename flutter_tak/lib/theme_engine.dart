@@ -70,6 +70,15 @@ class ThemeEngine {
     ),
   ];
 
+  /// Stealth dark-on-dark palette that overrides all city themes while Dark Web / Onion mode is active.
+  static const DarkThemePalette onionStealthTheme = DarkThemePalette(
+    name: "Onion Dark",
+    backgroundColor: Color(0xFF000000),
+    cardColor: Color(0xFF0A0A0D),
+    primaryAccent: Color(0xFF262630),
+    secondaryAccent: Color(0xFF8C8C9E),
+  );
+
   static DarkThemePalette getThemeByName(String name) {
     return themes.firstWhere(
       (t) => t.name == name,
@@ -129,6 +138,22 @@ class ThemeEngine {
           foregroundColor: onPrimary,
           backgroundColor: palette.primaryAccent,
         ),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return palette.name == onionStealthTheme.name
+                ? const Color(0xFFD0D0DC)
+                : palette.secondaryAccent;
+          }
+          return const Color(0xFF6E7684);
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return palette.primaryAccent.withValues(alpha: 0.65);
+          }
+          return subtleSurface;
+        }),
       ),
       colorScheme: ColorScheme.dark(
         primary: palette.primaryAccent,
