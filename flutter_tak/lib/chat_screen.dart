@@ -103,6 +103,7 @@ class ChatScreenState extends State<ChatScreen> {
   StreamSubscription<String>? _torStatusSub;
   final Set<String> _knownOnionPeers = {};
   Timer? _onionDialRetryTimer;
+  ChatMessage? _onionWarmupMessage;
   bool _useSwarmTrackers = true;
   String _connectionStatusText = "🧲 SEEKING SWARM PEERS";
 
@@ -111,7 +112,7 @@ class ChatScreenState extends State<ChatScreen> {
   http.Client Function()? get _activeHttpClientFactory {
     if (!_isOnionMode) return null;
     final tor = _torOnionEngine;
-    if (tor == null || tor.httpTunnelPort <= 0) return null;
+    if (tor == null || !tor.isReady || tor.httpTunnelPort <= 0) return null;
     return () => tor.createTorHttpClient()!;
   }
 
@@ -257,6 +258,9 @@ class ChatScreenState extends State<ChatScreen> {
       }
       if (_isOnionMode && widget.torOnionEngineOverride != null) {
         _torOnionEngine = widget.torOnionEngineOverride;
+        _torStatusSub = _torOnionEngine!.onStatusChanged.listen((_) {
+          _refreshConnectionStatusText();
+        });
         _refreshConnectionStatusText();
       }
     }
@@ -468,17 +472,23 @@ class ChatScreenState extends State<ChatScreen> {
         if (_p2pSocketEngine.isDirectConnected && peerCount > 0) {
           _connectionStatusText =
               "🧅 ONION P2P ($peerCount ${peerCount == 1 ? 'PEER' : 'PEERS'})";
+          _onionWarmupMessage?.text = "🧅 Tor Onion ready!";
         } else if (tor != null && tor.isReady) {
           final host = tor.localOnionHost;
           final shortHost = (host != null && host.length > 14)
               ? '${host.substring(0, 10)}...onion'
               : (host ?? 'SOCKS5');
           _connectionStatusText = "🧅 ONION READY ($shortHost)";
+          _onionWarmupMessage?.text = "🧅 Tor Onion ready!";
         } else if (tor != null && tor.state == TorBootstrapState.error) {
           _connectionStatusText = "🧅 TOR ERROR (${tor.lastError ?? 'failed'})";
+          _onionWarmupMessage?.text = "🧅 Tor error: ${tor.lastError ?? 'failed'}";
         } else {
           final pct = tor?.bootstrapPercent ?? 0;
           _connectionStatusText = "🧅 TOR BOOTSTRAPPING $pct%";
+          _onionWarmupMessage?.text = pct > 0
+              ? "🧅 Warming up Tor Onion ($pct%)..."
+              : "🧅 Warming up Tor Onion...";
         }
         return;
       }
@@ -918,6 +928,15 @@ class ChatScreenState extends State<ChatScreen> {
         isMe: false,
       ),
     );
+    if (_isOnionMode) {
+      final ready = _torOnionEngine?.isReady ?? false;
+      _onionWarmupMessage = ChatMessage(
+        sender: "System",
+        text: ready ? "🧅 Tor Onion ready!" : "🧅 Warming up Tor Onion...",
+        isMe: false,
+      );
+      _messages.add(_onionWarmupMessage!);
+    }
 
     if (!widget.enableNetwork) return;
 
@@ -1575,7 +1594,13 @@ class ChatScreenState extends State<ChatScreen> {
         myMsg.status = ok ? MessageStatus.sent : MessageStatus.failed;
       }
     });
-    if (shouldUseCloud && !sentCloud && ChatLogic.lastCloudSendError != null) {
+    if (_isOnionMode && widget.enableNetwork && !sentDirect && !_canUseRelayTransport) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('🧅 Tor is warming up — message will auto-retry when connected.'),
+        ),
+      );
+    } else if (shouldUseCloud && !sentCloud && ChatLogic.lastCloudSendError != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(

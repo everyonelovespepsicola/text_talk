@@ -20,7 +20,8 @@ import 'package:text_talk_flutter/settings_screen.dart';
 import 'package:text_talk_flutter/swarm_tracker_engine.dart';
 import 'package:text_talk_flutter/swarm_ws.dart';
 import 'package:text_talk_flutter/theme_engine.dart';
-import 'package:text_talk_flutter/tor_onion_engine_io.dart';
+import 'package:text_talk_flutter/tor_onion_engine.dart';
+import 'package:text_talk_flutter/tor_onion_engine_io.dart' as tor_io;
 import 'package:text_talk_flutter/torrents_screen.dart';
 import 'package:text_talk_flutter/test_harness.dart';
 
@@ -2385,7 +2386,7 @@ void main() {
       });
     });
 
-    final reply = await TorOnionEngine.sendControlCommand(
+    final reply = await tor_io.TorOnionEngine.sendControlCommand(
       host: '127.0.0.1',
       port: ctrlServer.port,
       cookieFilePath: tempCookie.path,
@@ -2536,6 +2537,94 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets('ChatScreen Onion Mode shows warming up then ready message and skips ntfy while warming up', (WidgetTester tester) async {
+    final fakeTor = _FakeWarmupTorOnionEngine();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
+        home: ChatScreen(
+          handle: 'Ghost',
+          roomPin: 'shadow:777777',
+          enableNetwork: false,
+          onionMode: true,
+          torOnionEngineOverride: fakeTor,
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('🧅 Warming up Tor Onion...'), findsOneWidget);
+    expect(find.text('🧅 Tor Onion ready!'), findsNothing);
+
+    fakeTor.emitState(TorBootstrapState.bootstrapping, percent: 55);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('🧅 Warming up Tor Onion (55%)...'), findsOneWidget);
+
+    fakeTor.emitState(
+      TorBootstrapState.ready,
+      percent: 100,
+      onionHost: 'v3readyhostaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad.onion',
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('🧅 Tor Onion ready!'), findsOneWidget);
+    expect(find.textContaining('Warming up'), findsNothing);
+  });
+}
+
+class _FakeWarmupTorOnionEngine extends TorOnionEngine {
+  final StreamController<String> _ctrl = StreamController<String>.broadcast();
+  TorBootstrapState _state = TorBootstrapState.starting;
+  int _pct = 0;
+  String? _host;
+
+  void emitState(TorBootstrapState next, {int percent = 0, String? onionHost}) {
+    _state = next;
+    _pct = percent;
+    _host = onionHost;
+    _ctrl.add(statusSummary);
+  }
+
+  @override
+  TorBootstrapState get state => _state;
+
+  @override
+  int get bootstrapPercent => _pct;
+
+  @override
+  int get socksPort => _state == TorBootstrapState.ready ? 9050 : 0;
+
+  @override
+  int get httpTunnelPort => 9080;
+
+  @override
+  String? get localOnionHost => _host;
+
+  @override
+  int? get localVirtualPort => _host != null ? 8889 : null;
+
+  @override
+  bool get isReady => _state == TorBootstrapState.ready;
+
+  @override
+  Stream<String> get onStatusChanged => _ctrl.stream;
+
+  @override
+  Future<bool> start({
+    required int targetLocalTcpPort,
+    int virtualPort = 8889,
+    String? savedPrivateKey,
+  }) async =>
+      _state == TorBootstrapState.ready;
+
+  @override
+  Future<void> dispose() async {
+    await _ctrl.close();
+  }
 }
 
 class _FakeDeduplicatedOnionSocketEngine implements P2pSocketEngine {
