@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:http/http.dart' as http;
 
 enum TorBootstrapState {
   stopped,
@@ -14,12 +15,15 @@ class TorOnionEngine {
     String? torBinaryOverride,
     int? socksPortOverride,
     int? controlPortOverride,
+    int? httpTunnelPortOverride,
   });
 
   TorBootstrapState get state => TorBootstrapState.stopped;
   int get bootstrapPercent => 0;
   int get socksPort => 0;
   int get controlPort => 0;
+  int get httpTunnelPort => 0;
+  http.Client? createTorHttpClient() => null;
   String? get localOnionHost => null;
   int? get localVirtualPort => null;
   String? get localOnionEndpoint => null;

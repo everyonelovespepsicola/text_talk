@@ -2426,6 +2426,53 @@ void main() {
     final chatState = tester.state<ChatScreenState>(find.byType(ChatScreen));
     expect(chatState.debugConnectionStatusText, contains('🧅'));
   });
+
+  testWidgets('ConnectionScreen routes bare .onion paste into Peer .onion field in Onion Mode', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      ChatLogic.keyOnionMode: true,
+    });
+    const bareOnion = 'pb5fb6boubpb5fb6boubpb5fb6boubpb5fb6boubpb5fb6boubpb5fbq.onion:8889';
+    String? connectedKey;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
+        home: Scaffold(
+          body: ConnectionScreen(
+            onionMode: true,
+            onConnect: (_, key) => connectedKey = key,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'Peer .onion Host (Optional — auto-found via Tor)'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Room Name or Magnet (e.g. workshop or magnet:?...)'),
+      bareOnion,
+    );
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+
+    expect(connectedKey, isNull);
+    expect(find.textContaining('Moved .onion host to Peer .onion field'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Room Name or Magnet (e.g. workshop or magnet:?...)'),
+      'room1',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Secret PIN (e.g. 482910 or phrase)'),
+      '121231',
+    );
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+
+    expect(connectedKey, 'room1:121231');
+    expect(await ChatLogic.loadRoomOnionPeer('room1:121231'), bareOnion);
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

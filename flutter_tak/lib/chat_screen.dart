@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:http/http.dart' as http;
 import 'chat_logic.dart';
 import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
@@ -106,6 +107,18 @@ class ChatScreenState extends State<ChatScreen> {
   String _connectionStatusText = "🧲 SEEKING SWARM PEERS";
 
   bool get _isOnionMode => widget.onionMode && !kIsWeb;
+
+  http.Client Function()? get _activeHttpClientFactory {
+    if (!_isOnionMode) return null;
+    final tor = _torOnionEngine;
+    if (tor == null || tor.httpTunnelPort <= 0) return null;
+    return () => tor.createTorHttpClient()!;
+  }
+
+  bool get _canUseRelayTransport =>
+      !_isOnionMode ||
+      ChatLogic.testRelayBus != null ||
+      _activeHttpClientFactory != null;
 
   final Map<String, Map<int, String>> _incomingFileChunks = {};
   final Map<String, Map<int, Uint8List>> _incomingBinaryFileChunks = {};
@@ -322,13 +335,17 @@ class ChatScreenState extends State<ChatScreen> {
 
     final sentDirect = await _sendDirectAll(outbound);
     bool sentCloud = false;
-    // In Onion mode, never leak room packets to clearnet ntfy relays unless testRelayBus is injected.
-    if (_isOnionMode && ChatLogic.testRelayBus == null) {
+    if (!_canUseRelayTransport) {
       return sentDirect;
     }
     final allowCloud = _isLanGateway || !sentDirect;
     if (widget.enableNetwork && allowCloud && (alwaysIncludeCloud || !sentDirect || _hasCloudOnlyPeers)) {
-      sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, outbound);
+      sentCloud = await ChatLogic.sendCloudMessage(
+        widget.relayUrl,
+        widget.roomPin,
+        outbound,
+        httpClientFactory: _activeHttpClientFactory,
+      );
     }
     return sentDirect || sentCloud;
   }
@@ -616,7 +633,62 @@ class ChatScreenState extends State<ChatScreen> {
       if (savedPeer != null && savedPeer != selfEndpoint) {
         unawaited(_dialOnionPeerWithRetries(savedPeer));
       }
+      _startTorRelayDiscovery();
     }
+  }
+
+  void _startTorRelayDiscovery() {
+    if (!widget.enableNetwork || !mounted) return;
+    final factory = _activeHttpClientFactory;
+    if (factory == null && ChatLogic.testRelayBus == null) return;
+
+    // Listen to room topic exclusively through Tor HTTPTunnelPort (zero real IP exposure).
+    _subscription?.cancel();
+    _subscription = ChatLogic.listenCloudMessages(
+      widget.relayUrl,
+      widget.roomPin,
+      widget.handle,
+      localClientId: widget.localClientIdOverride,
+      sinceOverride: '5m',
+      httpClientFactory: factory,
+    ).listen((packet) {
+      final cid = (packet['client_id'] ?? '').toString();
+      final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
+      final isRecent = relayTime == null ||
+          ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() <= 300;
+      if (isRecent && cid.isNotEmpty && cid != _effectiveClientId) {
+        if (_cloudPeerClientIds.add(cid)) {
+          _refreshConnectionStatusText();
+        }
+      }
+      _processIncomingPacket(packet, source: 'cloud');
+    });
+
+    void announceSelfOverTor() {
+      if (!mounted) return;
+      final ep = _torOnionEngine?.localOnionEndpoint;
+      if (ep == null || ep.isEmpty) return;
+      unawaited(ChatLogic.sendCloudMessage(
+        widget.relayUrl,
+        widget.roomPin,
+        {
+          'type': '_onion_peers',
+          'client_id': _effectiveClientId,
+          'peers': [ep],
+        },
+        httpClientFactory: factory,
+      ));
+    }
+
+    announceSelfOverTor();
+    _onionDialRetryTimer?.cancel();
+    _onionDialRetryTimer = Timer.periodic(const Duration(seconds: 25), (t) {
+      if (!mounted || _p2pSocketEngine.isDirectConnected) {
+        if (_p2pSocketEngine.isDirectConnected) t.cancel();
+        return;
+      }
+      announceSelfOverTor();
+    });
   }
 
   Future<bool> _connectToOnionEndpoint(String rawEndpoint) async {
@@ -697,7 +769,11 @@ class ChatScreenState extends State<ChatScreen> {
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: selfEndpoint));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('🧅 Copied local .onion address!')),
+                    const SnackBar(
+                      content: Text(
+                        '🧅 Copied .onion host only (paste into Peer .onion box — or use 🔗 for full Room Magnet)',
+                      ),
+                    ),
                   );
                 },
                 icon: const Icon(Icons.copy, size: 15),
@@ -811,8 +887,9 @@ class ChatScreenState extends State<ChatScreen> {
 
     if (!widget.enableNetwork) return;
 
-    if (_isOnionMode && ChatLogic.testRelayBus == null) {
-      // Dark Web Onion mode suppresses clearnet ntfy join & polling completely.
+    if (_isOnionMode) {
+      // Clearnet ntfy join & clearnet polling are skipped; Tor-tunneled discovery starts
+      // inside _initOnionSession once HTTPTunnelPort is ready.
       return;
     }
 
@@ -893,9 +970,26 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    if (_isOnionMode) {
+      final inlineOnion = (packet['onion_endpoint'] ?? '').toString().trim();
+      final parsedInline = ChatLogic.parseOnionEndpoint(inlineOnion);
+      if (parsedInline != null) {
+        final ep = '${parsedInline.host}:${parsedInline.port}';
+        if (ep != _torOnionEngine?.localOnionEndpoint && _knownOnionPeers.add(ep)) {
+          unawaited(ChatLogic.saveRoomOnionPeer(widget.roomPin, ep));
+          unawaited(_dialOnionPeerWithRetries(ep));
+        }
+      }
+    }
+
     if (type == '_onion_peers') {
       final rawList = packet['peers'];
       if (rawList is! List || !_isOnionMode) return;
+      if (source == 'cloud' &&
+          relayTime != null &&
+          ((DateTime.now().millisecondsSinceEpoch ~/ 1000) - relayTime).abs() > 300) {
+        return;
+      }
       final selfEndpoint = _torOnionEngine?.localOnionEndpoint;
       for (final item in rawList) {
         final parsed = ChatLogic.parseOnionEndpoint(item.toString());
@@ -905,7 +999,7 @@ class ChatScreenState extends State<ChatScreen> {
         final isNew = _knownOnionPeers.add(ep);
         if (isNew) {
           unawaited(ChatLogic.saveRoomOnionPeer(widget.roomPin, ep));
-          unawaited(_connectToOnionEndpoint(ep));
+          unawaited(_dialOnionPeerWithRetries(ep));
         }
       }
       return;
@@ -1064,10 +1158,15 @@ class ChatScreenState extends State<ChatScreen> {
           unawaited(_rtcP2pEngine!.sendPacket(packet));
         }
         if (widget.enableNetwork &&
-            !_isOnionMode &&
+            _canUseRelayTransport &&
             type != 'file_chunk' &&
             _hasCloudOnlyPeers) {
-          unawaited(ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet));
+          unawaited(ChatLogic.sendCloudMessage(
+            widget.relayUrl,
+            widget.roomPin,
+            packet,
+            httpClientFactory: _activeHttpClientFactory,
+          ));
         }
       } else if (source == 'rtc' || source == 'cloud') {
         if (_p2pSocketEngine.isDirectConnected && isRecent) {
@@ -1382,24 +1481,31 @@ class ChatScreenState extends State<ChatScreen> {
       "sender": widget.handle,
       "text": text,
       "timestamp": sentAt.millisecondsSinceEpoch,
-      "p2p_candidates": _p2pSocketEngine.getLocalCandidates(),
+      if (!_isOnionMode) "p2p_candidates": _p2pSocketEngine.getLocalCandidates(),
+      if (_isOnionMode && _torOnionEngine?.localOnionEndpoint != null)
+        "onion_endpoint": _torOnionEngine!.localOnionEndpoint,
       "client_id": _effectiveClientId,
       "feed_author": _effectiveClientId,
       "feed_seq": feedSeq,
     };
     _recordFeedPacket(packet);
 
-    // Send directly via LAN/WebRTC/Onion; non-leaders delegate outside delivery to the LAN gateway leader.
+    // Send directly via LAN/WebRTC/Onion; in Onion mode, fallback uses Tor HTTPTunnelPort only.
     final sentDirect = await _sendDirectAll(packet);
     final shouldUseCloud = widget.enableNetwork &&
-        (!_isOnionMode || ChatLogic.testRelayBus != null) &&
+        _canUseRelayTransport &&
         (!sentDirect || (_isLanGateway && _hasCloudOnlyPeers));
     bool sentCloud = false;
     if (shouldUseCloud) {
-      sentCloud = await ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, packet);
+      sentCloud = await ChatLogic.sendCloudMessage(
+        widget.relayUrl,
+        widget.roomPin,
+        packet,
+        httpClientFactory: _activeHttpClientFactory,
+      );
 
       // NOTE: DNS Stealth Mode is dormant and disconnected from Auto fallback.
-      if (!sentCloud && !sentDirect && ChatLogic.enableDnsStealthMode) {
+      if (!sentCloud && !sentDirect && !_isOnionMode && ChatLogic.enableDnsStealthMode) {
         sentCloud = await ChatLogic.sendDnsMessage(widget.roomPin, packet);
         if (sentCloud && mounted) {
           setState(() {
@@ -1815,7 +1921,7 @@ class ChatScreenState extends State<ChatScreen> {
                 SnackBar(
                   content: Text(
                     _isOnionMode
-                        ? '🧅 Onion Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!'
+                        ? '🧅 Copied FULL Onion Room Magnet (paste in Room Name box on other device!)'
                         : '🧲 Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!',
                   ),
                 ),

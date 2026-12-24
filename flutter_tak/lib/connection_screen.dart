@@ -21,6 +21,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   final TextEditingController _handleController = TextEditingController();
   final TextEditingController _roomNameController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
+  final TextEditingController _onionPeerController = TextEditingController();
   List<Map<String, String>> _recentPeers = [];
   String _lastSavedRoomKey = "";
   String _activeRelayName = ChatLogic.defaultRelayName;
@@ -40,6 +41,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     _handleController.dispose();
     _roomNameController.dispose();
     _pinController.dispose();
+    _onionPeerController.dispose();
     super.dispose();
   }
 
@@ -107,7 +109,35 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   bool _tryApplyMagnetInput(String raw, {bool showFeedback = true}) {
     final magnetMatch = RegExp(r'magnet:\?[^\s]+', caseSensitive: false).firstMatch(raw);
-    if (magnetMatch == null) return false;
+    if (magnetMatch == null) {
+      // If the user pasted a bare .onion[:port] into Room Name / PIN, route it into the Peer .onion field.
+      final bareOnion = ChatLogic.parseOnionEndpoint(raw);
+      if (bareOnion != null) {
+        final formatted = '${bareOnion.host}:${bareOnion.port}';
+        _pendingMagnetOnionPeer = formatted;
+        setState(() {
+          _onionPeerController.text = formatted;
+          if (_roomNameController.text.trim().toLowerCase().contains('.onion')) {
+            _roomNameController.clear();
+          }
+          if (_pinController.text.trim().toLowerCase().contains('.onion')) {
+            _pinController.clear();
+          }
+        });
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text(
+                  '🧅 Moved .onion host to Peer .onion field — enter Room Name & PIN (or paste a 🔗 Room Magnet)!',
+                ),
+              ),
+            );
+        }
+      }
+      return false;
+    }
     final trimmed = magnetMatch.group(0)!;
     final parsed = ChatLogic.parseMagnetUri(trimmed);
     if (parsed == null) {
@@ -137,6 +167,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       } else {
         _roomNameController.text = parsed.roomName.isNotEmpty ? parsed.roomName : parsed.roomKey;
         _pinController.text = parts.pin.isNotEmpty ? parts.pin : parsed.roomKey;
+      }
+      if (parsed.onionEndpoint != null) {
+        _onionPeerController.text = parsed.onionEndpoint!;
       }
       _roomNameController.selection = TextSelection.collapsed(
         offset: _roomNameController.text.length,
@@ -192,6 +225,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     _pinController.text = pin;
 
     final roomKey = ChatLogic.composeRoomKey(roomName, pin);
+    final explicitOnion = _onionPeerController.text.trim();
+    if (explicitOnion.isNotEmpty) {
+      await ChatLogic.saveRoomOnionPeer(roomKey, explicitOnion);
+    } else if (_pendingMagnetOnionPeer != null) {
+      await ChatLogic.saveRoomOnionPeer(roomKey, _pendingMagnetOnionPeer);
+    }
     await ChatLogic.saveUserConfig(handle, roomKey);
     await ChatLogic.saveRecentPeer(roomKey);
     await refreshRecentPeers();
@@ -238,8 +277,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         }
         if (parsedMagnet.onionEndpoint != null) {
           await ChatLogic.saveRoomOnionPeer(roomKey, parsedMagnet.onionEndpoint);
+        } else if (_onionPeerController.text.trim().isNotEmpty) {
+          await ChatLogic.saveRoomOnionPeer(roomKey, _onionPeerController.text.trim());
         }
       } else {
+        final bareInRoom = ChatLogic.parseOnionEndpoint(rawRoomInput);
+        if (bareInRoom != null) {
+          _tryApplyMagnetInput(rawRoomInput, showFeedback: true);
+          return;
+        }
         final roomName = rawRoomInput;
         final pin = _pinController.text.trim();
         if (roomName.isEmpty || pin.isEmpty) {
@@ -254,7 +300,10 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           await ChatLogic.saveSwarmTrackers(_pendingMagnetTrackers);
         }
         roomKey = ChatLogic.composeRoomKey(roomName, pin);
-        if (_pendingMagnetOnionPeer != null) {
+        final onionText = _onionPeerController.text.trim();
+        if (onionText.isNotEmpty) {
+          await ChatLogic.saveRoomOnionPeer(roomKey, onionText);
+        } else if (_pendingMagnetOnionPeer != null) {
           await ChatLogic.saveRoomOnionPeer(roomKey, _pendingMagnetOnionPeer);
         }
       }
@@ -442,6 +491,39 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         ),
                       ),
                     ),
+                    if (widget.onionMode || _onionMode) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _onionPeerController,
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                        decoration: InputDecoration(
+                          hintText: 'Peer .onion Host (Optional — auto-found via Tor)',
+                          hintStyle: const TextStyle(color: Color(0xFF506070)),
+                          filled: true,
+                          fillColor: inputBg,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            borderSide: BorderSide.none,
+                          ),
+                          suffixIcon: IconButton(
+                            tooltip: 'Paste Peer .onion',
+                            icon: Icon(Icons.vpn_lock, color: secondaryAccent, size: 18),
+                            onPressed: () async {
+                              final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                              final raw = (clip?.text ?? '').trim();
+                              if (raw.isEmpty || !mounted) return;
+                              final parsed = ChatLogic.parseOnionEndpoint(raw);
+                              if (parsed != null) {
+                                _onionPeerController.text = '${parsed.host}:${parsed.port}';
+                              } else {
+                                _onionPeerController.text = raw;
+                              }
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     const Text(
                       'Both Room Name and Secret PIN lock the room. Changing either puts you in a separate room.',

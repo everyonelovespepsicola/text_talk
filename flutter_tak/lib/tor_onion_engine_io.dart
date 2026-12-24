@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 
 enum TorBootstrapState {
@@ -29,6 +31,7 @@ class TorOnionEngine {
   final String? torBinaryOverride;
   final int? socksPortOverride;
   final int? controlPortOverride;
+  final int? httpTunnelPortOverride;
 
   Process? _torProcess;
   Timer? _bootstrapTimer;
@@ -39,6 +42,7 @@ class TorOnionEngine {
   int _bootstrapPercent = 0;
   int _socksPort = 0;
   int _controlPort = 0;
+  int _httpTunnelPort = 0;
   String? _cookieAuthFilePath;
   String? _localOnionHost;
   int? _localVirtualPort;
@@ -52,12 +56,14 @@ class TorOnionEngine {
     this.torBinaryOverride,
     this.socksPortOverride,
     this.controlPortOverride,
+    this.httpTunnelPortOverride,
   });
 
   TorBootstrapState get state => _state;
   int get bootstrapPercent => _bootstrapPercent;
   int get socksPort => _socksPort;
   int get controlPort => _controlPort;
+  int get httpTunnelPort => _httpTunnelPort;
   String? get localOnionHost => _localOnionHost;
   int? get localVirtualPort => _localVirtualPort;
   String? get localOnionEndpoint =>
@@ -92,6 +98,15 @@ class TorOnionEngine {
       case TorBootstrapState.error:
         return _lastError ?? 'Tor error';
     }
+  }
+
+  /// Creates an `http.Client` that routes all HTTP/HTTPS traffic through Tor's local `HTTPTunnelPort`
+  /// so relay discovery/fallback hides real IP addresses and reaches `.onion` HTTP relays natively.
+  http.Client? createTorHttpClient() {
+    if (_httpTunnelPort <= 0) return null;
+    final raw = HttpClient()
+      ..findProxy = (_) => 'PROXY 127.0.0.1:$_httpTunnelPort';
+    return IOClient(raw);
   }
 
   /// Opens a TCP connection through a SOCKS5 proxy (`ATYP=0x03`, no local DNS leak).
@@ -333,6 +348,7 @@ class TorOnionEngine {
       if (socksPortOverride != null && controlPortOverride != null && torBinaryOverride == null) {
         _socksPort = socksPortOverride!;
         _controlPort = controlPortOverride!;
+        _httpTunnelPort = httpTunnelPortOverride ?? 0;
         _usingExternalDaemon = true;
       } else {
         final binaryPath = await _resolveTorBinaryPath();
@@ -341,6 +357,7 @@ class TorOnionEngine {
         } else if (await _canReachPort('127.0.0.1', socksPortOverride ?? 9050)) {
           _socksPort = socksPortOverride ?? 9050;
           _controlPort = controlPortOverride ?? 9051;
+          _httpTunnelPort = httpTunnelPortOverride ?? 0;
           _usingExternalDaemon = true;
         } else {
           _state = TorBootstrapState.error;
@@ -464,6 +481,7 @@ class TorOnionEngine {
     await stop();
     _socksPort = socksPortOverride ?? await _pickUnusedLoopbackPort();
     _controlPort = controlPortOverride ?? await _pickUnusedLoopbackPort();
+    _httpTunnelPort = httpTunnelPortOverride ?? await _pickUnusedLoopbackPort();
     _usingExternalDaemon = false;
 
     final dataDir = await _resolveTorDataDir();
@@ -472,6 +490,7 @@ class TorOnionEngine {
     final torrcFile = File('${dataDir.path}${Platform.pathSeparator}torrc');
     await torrcFile.writeAsString(
       'SocksPort 127.0.0.1:$_socksPort\n'
+      'HTTPTunnelPort 127.0.0.1:$_httpTunnelPort\n'
       'ControlPort 127.0.0.1:$_controlPort\n'
       'CookieAuthentication 1\n'
       'CookieAuthFile $cookiePath\n'

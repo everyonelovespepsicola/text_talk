@@ -944,7 +944,9 @@ class ChatLogic {
     String topic,
     String encryptedPayload, {
     int timeoutSeconds = 7,
+    http.Client Function()? httpClientFactory,
   }) async {
+    http.Client? customClient;
     try {
       final url = Uri.parse(_topicEndpoint(baseUrl, topic));
       final authHeaders = await _relayAuthHeadersForUrl(baseUrl);
@@ -953,11 +955,14 @@ class ChatLogic {
         'Connection': 'close',
         ...authHeaders,
       };
-      final response = await http.post(
-        url,
-        headers: headers,
-        body: encryptedPayload,
-      ).timeout(Duration(seconds: timeoutSeconds));
+      customClient = httpClientFactory?.call();
+      final effectiveTimeout = customClient != null && timeoutSeconds < 20
+          ? 20
+          : timeoutSeconds;
+      final Future<http.Response> reqFuture = customClient != null
+          ? customClient.post(url, headers: headers, body: encryptedPayload)
+          : http.post(url, headers: headers, body: encryptedPayload);
+      final response = await reqFuture.timeout(Duration(seconds: effectiveTimeout));
       if (response.statusCode == 200 || response.statusCode == 201) {
         lastCloudSendError = null;
         return _RelayPostStatus.ok;
@@ -972,11 +977,10 @@ class ChatLogic {
         final retryAfterSec = int.tryParse(response.headers['retry-after'] ?? '') ?? 5;
         final waitMs = (retryAfterSec * 1000).clamp(1500, 6000);
         await Future.delayed(Duration(milliseconds: waitMs));
-        final retryRes = await http.post(
-          url,
-          headers: headers,
-          body: encryptedPayload,
-        ).timeout(Duration(seconds: timeoutSeconds + 2));
+        final Future<http.Response> retryFuture = customClient != null
+            ? customClient.post(url, headers: headers, body: encryptedPayload)
+            : http.post(url, headers: headers, body: encryptedPayload);
+        final retryRes = await retryFuture.timeout(Duration(seconds: effectiveTimeout + 2));
         if (retryRes.statusCode == 200 || retryRes.statusCode == 201) {
           lastCloudSendError = null;
           return _RelayPostStatus.ok;
@@ -990,12 +994,19 @@ class ChatLogic {
       }
     } catch (e) {
       lastCloudSendError = '$baseUrl: ${e.runtimeType}';
+    } finally {
+      customClient?.close();
     }
     return _RelayPostStatus.unreachable;
   }
 
   /// Transmits an E2EE encrypted packet to cloud relays with consistent failover.
-  static Future<bool> sendCloudMessage(String relayUrl, String pin, Map<String, dynamic> packetDict) async {
+  static Future<bool> sendCloudMessage(
+    String relayUrl,
+    String pin,
+    Map<String, dynamic> packetDict, {
+    http.Client Function()? httpClientFactory,
+  }) async {
     try {
       final cleanPin = pin.trim();
       final payloadMap = Map<String, dynamic>.from(packetDict);
@@ -1021,7 +1032,12 @@ class ChatLogic {
           await Future.delayed(const Duration(milliseconds: 600));
         }
         for (final baseUrl in retryTargets) {
-          final status = await _postToSingleRelay(baseUrl, topic, encryptedPayload);
+          final status = await _postToSingleRelay(
+            baseUrl,
+            topic,
+            encryptedPayload,
+            httpClientFactory: httpClientFactory,
+          );
           if (status == _RelayPostStatus.ok) {
             return true;
           }
@@ -1206,6 +1222,7 @@ class ChatLogic {
     String myUserHandle, {
     String? localClientId,
     String? sinceOverride,
+    http.Client Function()? httpClientFactory,
   }) {
     final topic = getTopicHash(pin);
     final seenIds = <String>{};
@@ -1278,23 +1295,31 @@ class ChatLogic {
             final sinceParam = reconnectSinceParam();
             final pollUrl = "$endpoint/json?poll=1&since=$sinceParam";
             final authHeaders = await _relayAuthHeadersForUrl(primaryRelay);
-            final res = await http
-                .get(Uri.parse(pollUrl), headers: authHeaders)
-                .timeout(const Duration(seconds: 6));
-            if (res.statusCode == 200 && !cancelled) {
-              for (final line in res.body.split('\n')) {
-                if (cancelled || controller.isClosed) break;
-                final packet = await _decodeRelayLine(
-                  line,
-                  pin,
-                  myUserHandle,
-                  seenIds,
-                  localClientId: localClientId,
-                );
-                if (packet != null && !cancelled && !controller.isClosed) {
-                  controller.add(packet);
+            final pollClient = httpClientFactory?.call();
+            try {
+              final Future<http.Response> getFuture = pollClient != null
+                  ? pollClient.get(Uri.parse(pollUrl), headers: authHeaders)
+                  : http.get(Uri.parse(pollUrl), headers: authHeaders);
+              final res = await getFuture.timeout(
+                Duration(seconds: pollClient != null ? 20 : 6),
+              );
+              if (res.statusCode == 200 && !cancelled) {
+                for (final line in res.body.split('\n')) {
+                  if (cancelled || controller.isClosed) break;
+                  final packet = await _decodeRelayLine(
+                    line,
+                    pin,
+                    myUserHandle,
+                    seenIds,
+                    localClientId: localClientId,
+                  );
+                  if (packet != null && !cancelled && !controller.isClosed) {
+                    controller.add(packet);
+                  }
                 }
               }
+            } finally {
+              pollClient?.close();
             }
           } catch (_) {
           } finally {
@@ -1308,7 +1333,7 @@ class ChatLogic {
         });
 
         while (!cancelled && !controller.isClosed) {
-          final client = http.Client();
+          final client = httpClientFactory?.call() ?? http.Client();
           activeHttpClient = client;
           try {
             final sinceParam = reconnectSinceParam();
@@ -1316,7 +1341,9 @@ class ChatLogic {
             final authHeaders = await _relayAuthHeadersForUrl(primaryRelay);
             final request = http.Request('GET', Uri.parse(streamUrl));
             request.headers.addAll(authHeaders);
-            final response = await client.send(request).timeout(const Duration(seconds: 10));
+            final response = await client.send(request).timeout(
+              Duration(seconds: httpClientFactory != null ? 20 : 10),
+            );
 
             if (response.statusCode == 200 && !cancelled) {
               streamOpen = true;
