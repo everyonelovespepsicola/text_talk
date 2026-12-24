@@ -3,7 +3,8 @@
 # ==================================================
 param(
     [string]$VersionChoice = "",
-    [switch]$SkipTor
+    [switch]$SkipTor,
+    [switch]$SkipVersionUpdate
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,7 +41,7 @@ Write-Host "  [Enter] No version update (keep $currentVersionStr)"
 Write-Host ""
 
 $choice = $VersionChoice.Trim()
-if ([string]::IsNullOrEmpty($VersionChoice)) {
+if (-not $SkipVersionUpdate -and [string]::IsNullOrEmpty($VersionChoice)) {
     while ($true) {
         $inputVal = Read-Host "Select 1-3 or press Enter to skip"
         $trimmed = if ($null -eq $inputVal) { "" } else { $inputVal.Trim() }
@@ -50,6 +51,9 @@ if ([string]::IsNullOrEmpty($VersionChoice)) {
         }
         Write-Host "Invalid choice '$trimmed'. Enter 1, 2, 3, or press Enter to keep $currentVersionStr." -ForegroundColor Red
     }
+}
+if ($SkipVersionUpdate -or $choice -eq "keep" -or $choice -eq "0") {
+    $choice = ""
 }
 
 if ($choice -eq "1") {
