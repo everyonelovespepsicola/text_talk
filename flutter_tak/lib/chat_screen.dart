@@ -1733,9 +1733,10 @@ class ChatScreenState extends State<ChatScreen> {
                   Expanded(
                     child: TextField(
                       controller: _textController,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: Colors.white,
                         fontSize: 14,
+                        fontFamilyFallback: ThemeEngine.emojiFontFallback,
                       ),
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendText(),

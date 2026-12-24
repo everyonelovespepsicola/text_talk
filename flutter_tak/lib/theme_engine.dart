@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 class DarkThemePalette {
@@ -18,7 +19,18 @@ class DarkThemePalette {
 }
 
 class ThemeEngine {
-  static const List<String> emojiFontFallback = ['NotoColorEmoji'];
+  /// Windows DirectWrite/Skia fails to paint bundled COLRv1 asset glyphs reliably
+  /// (rendering blank spans), so use Windows' native color emoji font on Windows
+  /// and bundled NotoColorEmoji elsewhere.
+  static String get emojiFontFamily =>
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+          ? 'Segoe UI Emoji'
+          : 'NotoColorEmoji';
+
+  static List<String> get emojiFontFallback =>
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+          ? const ['Segoe UI Emoji']
+          : const ['NotoColorEmoji', 'Noto Color Emoji'];
 
   static const List<DarkThemePalette> themes = [
     DarkThemePalette(

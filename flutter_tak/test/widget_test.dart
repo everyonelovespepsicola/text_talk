@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1597,6 +1598,20 @@ void main() {
 
     await manager.clearSession();
     manager.dispose();
+
+    // On Windows Desktop, native Segoe UI Emoji must be selected so bundled COLRv1 never blanks spans.
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      expect(ThemeEngine.emojiFontFamily, 'Segoe UI Emoji');
+      expect(ThemeEngine.emojiFontFallback, contains('Segoe UI Emoji'));
+      expect(ThemeEngine.emojiFontFallback, isNot(contains('NotoColorEmoji')));
+      final winSpan = EmojiSuitePicker.buildMixedTextSpan('Hi 👋', baseStyle);
+      final winChildren = winSpan.children!.cast<TextSpan>();
+      expect(winChildren[0].style?.fontFamily, isNull);
+      expect(winChildren[1].style?.fontFamily, 'Segoe UI Emoji');
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('ConnectionScreen combines active relay status and magnet link into Recent Rooms without duplicate Rejoin card', (WidgetTester tester) async {

@@ -36,7 +36,7 @@ class EmojiSuitePicker extends StatefulWidget {
       return TextSpan(text: text, style: baseStyle);
     }
     final emojiStyle = baseStyle.copyWith(
-      fontFamily: 'NotoColorEmoji',
+      fontFamily: ThemeEngine.emojiFontFamily,
       fontFamilyFallback: ThemeEngine.emojiFontFallback,
     );
     final spans = <InlineSpan>[];
@@ -204,9 +204,9 @@ class _EmojiSuitePickerState extends State<EmojiSuitePicker> {
                             children: [
                               Text(
                                 cat.icon,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 15,
-                                  fontFamily: 'NotoColorEmoji',
+                                  fontFamily: ThemeEngine.emojiFontFamily,
                                   fontFamilyFallback: ThemeEngine.emojiFontFallback,
                                 ),
                               ),
@@ -252,9 +252,9 @@ class _EmojiSuitePickerState extends State<EmojiSuitePicker> {
                   child: Center(
                     child: Text(
                       emoji,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 22,
-                        fontFamily: 'NotoColorEmoji',
+                        fontFamily: ThemeEngine.emojiFontFamily,
                         fontFamilyFallback: ThemeEngine.emojiFontFallback,
                       ),
                     ),
