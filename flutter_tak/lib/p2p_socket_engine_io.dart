@@ -521,8 +521,15 @@ class P2pSocketEngine {
       wireBytes = Uint8List.fromList(utf8.encode('${jsonEncode(packetDict)}\n'));
     }
     final deadSockets = <Socket>[];
+    final sentClientIds = <String>{};
 
     for (final socket in List<Socket>.from(_activePeerSockets)) {
+      final cid = _socketToClientId[socket];
+      if (cid != null && cid.isNotEmpty && !sentClientIds.add(cid)) {
+        // Peer already has another open bidirectional socket (e.g. mutual .onion dial);
+        // skip duplicate frame delivery over Tor/LAN.
+        continue;
+      }
       try {
         socket.add(wireBytes);
         success = true;

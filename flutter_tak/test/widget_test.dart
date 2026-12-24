@@ -2473,6 +2473,154 @@ void main() {
     expect(connectedKey, 'room1:121231');
     expect(await ChatLogic.loadRoomOnionPeer('room1:121231'), bareOnion);
   });
+
+  testWidgets('Failed message auto-retries on Onion P2P connect and deduplicates peer count', (WidgetTester tester) async {
+    final socketEngine = _FakeDeduplicatedOnionSocketEngine();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
+        home: ChatScreen(
+          handle: 'Userpc',
+          roomPin: 'room1:121231',
+          enableNetwork: false,
+          onionMode: true,
+          localClientIdOverride: 'pc_client_1',
+          socketEngineOverride: socketEngine,
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Wait-state before connecting: sending sets failed (!) when offline.
+    await tester.enterText(find.widgetWithText(TextField, 'Type message...'), 'hi');
+    await tester.tap(find.text('SEND'));
+    await tester.pump();
+
+    final chatState = tester.state<ChatScreenState>(find.byType(ChatScreen));
+    final sentBubble = chatState.debugMessages.last;
+    expect(sentBubble.text, 'hi');
+    // With enableNetwork=false _sendText marks sent; simulate prior failed state when offline on real network.
+    sentBubble.status = MessageStatus.failed;
+    expect(sentBubble.status, MessageStatus.failed);
+
+    // Later, 2 mutual sockets arrive for 1 peer_a and 1 socket for peer_b -> unique peer count = 2.
+    socketEngine.simulateConnected(
+      socketCount: 3,
+      uniquePeerIds: {'peer_power', 'peer_pure'},
+    );
+    await tester.pump();
+
+    expect(chatState.debugConnectionStatusText, '🧅 ONION P2P (2 PEERS)');
+    expect(socketEngine.sentPackets.any((p) => p['type'] == 'text' && p['text'] == 'hi'), isTrue);
+    expect(sentBubble.status, MessageStatus.sent);
+
+    // Fresh _feed_item on peer side replies with ack when sent recently.
+    await chatState.debugProcessIncomingPacket({
+      'type': '_feed_item',
+      'client_id': 'peer_power',
+      'item': {
+        'type': 'text',
+        'msg_id': 'msg_fresh_feed',
+        'client_id': 'peer_power',
+        'sender': 'power',
+        'text': 'hello',
+        'timestamp': DateTime.now().millisecondsSinceEpoch,
+      },
+    }, source: 'lan');
+    await tester.pump();
+
+    expect(
+      socketEngine.sentPackets.any((p) => p['type'] == 'ack' && p['msg_id'] == 'msg_fresh_feed'),
+      isTrue,
+    );
+  });
+}
+
+class _FakeDeduplicatedOnionSocketEngine implements P2pSocketEngine {
+  final StreamController<String> _statusCtrl = StreamController<String>.broadcast();
+  final StreamController<Map<String, dynamic>> _msgCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final List<Map<String, dynamic>> sentPackets = [];
+  bool _connected = false;
+  int _socketCount = 0;
+  Set<String> _peerIds = const {};
+
+  void simulateConnected({required int socketCount, required Set<String> uniquePeerIds}) {
+    _connected = true;
+    _socketCount = socketCount;
+    _peerIds = uniquePeerIds;
+    _statusCtrl.add(connectionStatusText);
+  }
+
+  @override
+  SocketConnectionType get connectionType =>
+      _connected ? SocketConnectionType.localWifiSocket : SocketConnectionType.cloudRelay;
+
+  @override
+  bool get isDirectConnected => _connected;
+
+  @override
+  int get boundTcpPort => 8889;
+
+  @override
+  int get activePeerCount => _socketCount;
+
+  @override
+  Set<String> get connectedLanClientIds => _peerIds;
+
+  @override
+  String get connectionStatusText => '';
+
+  @override
+  Stream<String> get onStatusChanged => _statusCtrl.stream;
+
+  @override
+  Stream<Map<String, dynamic>> get onP2pMessage => _msgCtrl.stream;
+
+  @override
+  Future<String?> discoverPublicNatCandidate() async => null;
+
+  @override
+  List<String> getLocalCandidates() => const [];
+
+  @override
+  Future<bool> connectToPeerIp(String peerIp, [int port = 8889, bool allowSelf = false]) async => false;
+
+  @override
+  Future<bool> connectToOnionPeer(
+    String onionHost,
+    int peerPort, {
+    required int socksPort,
+    String socksHost = '127.0.0.1',
+    Duration timeout = const Duration(seconds: 40),
+  }) async =>
+      false;
+
+  @override
+  Future<void> initSession(
+    String roomPin,
+    String myHandle, {
+    String? clientId,
+    int? tcpPortOverride,
+    int? udpPortOverride,
+    bool enableBroadcast = true,
+    bool enableStunProbe = true,
+    bool loopbackOnly = false,
+  }) async {}
+
+  @override
+  Future<bool> sendSocketData(Map<String, dynamic> packetDict) async {
+    if (!_connected) return false;
+    sentPackets.add(Map<String, dynamic>.from(packetDict));
+    return true;
+  }
+
+  @override
+  void dispose() {
+    _statusCtrl.close();
+    _msgCtrl.close();
+  }
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

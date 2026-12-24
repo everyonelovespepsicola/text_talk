@@ -421,6 +421,7 @@ class ChatScreenState extends State<ChatScreen> {
     }
 
     if (hasLanConnectedPeers) {
+      unawaited(_retryFailedMessagesOverDirect());
       _sendFeedHave();
       _torrentManager.broadcastLoadedTorrents();
     }
@@ -460,9 +461,11 @@ class ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
     setState(() {
       if (_isOnionMode) {
-        final peerCount = _p2pSocketEngine.activePeerCount;
+        final peerCount = _activeLanPeerIds.isNotEmpty
+            ? _activeLanPeerIds.length
+            : _p2pSocketEngine.activePeerCount;
         final tor = _torOnionEngine;
-        if (peerCount > 0) {
+        if (_p2pSocketEngine.isDirectConnected && peerCount > 0) {
           _connectionStatusText =
               "🧅 ONION P2P ($peerCount ${peerCount == 1 ? 'PEER' : 'PEERS'})";
         } else if (tor != null && tor.isReady) {
@@ -540,6 +543,7 @@ class ChatScreenState extends State<ChatScreen> {
       if (openRtc.isEmpty) {
         _rtcObservedBridgedPeerIds.clear();
       } else {
+        unawaited(_retryFailedMessagesOverDirect());
         _sendFeedHave();
         _torrentManager.broadcastLoadedTorrents();
       }
@@ -588,6 +592,7 @@ class ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       if (_p2pSocketEngine.isDirectConnected) {
         _sendOnionPeers();
+        unawaited(_retryFailedMessagesOverDirect());
         _sendFeedHave();
         _torrentManager.broadcastLoadedTorrents();
       }
@@ -720,6 +725,35 @@ class ChatScreenState extends State<ChatScreen> {
       final ok = await _connectToOnionEndpoint(endpoint);
       if (ok) return;
       await Future.delayed(const Duration(seconds: 6));
+    }
+  }
+
+  Future<void> _retryFailedMessagesOverDirect() async {
+    if (!mounted || !_hasAnyDirectP2p) return;
+    final myFeed = _roomFeedLog[_effectiveClientId];
+    if (myFeed == null || myFeed.isEmpty) return;
+
+    final packetsByMsgId = <String, Map<String, dynamic>>{};
+    for (final pkt in myFeed.values) {
+      final mid = (pkt['msg_id'] ?? '').toString();
+      if (mid.isNotEmpty) packetsByMsgId[mid] = pkt;
+    }
+
+    var changed = false;
+    for (final msg in _messages) {
+      if (!msg.isMe || msg.status != MessageStatus.failed) continue;
+      final pkt = packetsByMsgId[msg.id];
+      if (pkt == null) continue;
+      if (await _sendDirectAll(pkt)) {
+        if (!mounted) return;
+        if (msg.status == MessageStatus.failed) {
+          msg.status = MessageStatus.sent;
+          changed = true;
+        }
+      }
+    }
+    if (changed && mounted) {
+      setState(() {});
     }
   }
 
@@ -1059,6 +1093,24 @@ class ChatScreenState extends State<ChatScreen> {
         final replayed = Map<String, dynamic>.from(item);
         replayed['_relay_time'] = 0; // Suppress ACK flood timers on seeded feed replay.
         await _processIncomingPacket(replayed, source: source);
+        final replayedType = (replayed['type'] ?? 'text').toString();
+        final replayedId = (replayed['msg_id'] ?? '').toString();
+        final rawTs = replayed['timestamp'];
+        final tsMs = rawTs is int ? rawTs : int.tryParse('${rawTs ?? ''}') ?? 0;
+        final isFreshFeedMsg = tsMs > 0 &&
+            (DateTime.now().millisecondsSinceEpoch - tsMs).abs() <= 180000;
+        if (isFreshFeedMsg &&
+            replayedType == 'text' &&
+            replayedId.isNotEmpty &&
+            !replayedId.startsWith('join_') &&
+            _hasAnyDirectP2p) {
+          unawaited(_sendDirectAll({
+            'type': 'ack',
+            'sender': widget.handle,
+            'msg_id': replayedId,
+            'client_id': _effectiveClientId,
+          }));
+        }
       }
       return;
     }
