@@ -69,10 +69,16 @@ try {
     Write-Host "`n[4/5] Building test-instrumented app ($Platform, $BuildMode, TEXTTALK_TEST_MODE=true)..." -ForegroundColor Yellow
 
     if ($Platform -eq "windows" -or $Platform -eq "all") {
-        flutter build windows $modeFlag @testDefines
+        $builtWinDir = Join-Path $FLUTTER_DIR "build\windows\x64\runner\$BuildMode"
+        $staleFlutterAssets = Join-Path $FLUTTER_DIR "build\flutter_assets"
+        if (Test-Path $staleFlutterAssets) { Remove-Item -Path $staleFlutterAssets -Recurse -Force }
+        $builtRunnerAssets = Join-Path $builtWinDir "data\flutter_assets"
+        if (Test-Path $builtRunnerAssets) { Remove-Item -Path $builtRunnerAssets -Recurse -Force }
+
+        $winExtraFlags = if ($BuildMode -eq "Release") { @("--no-tree-shake-icons") } else { @() }
+        flutter build windows $modeFlag @winExtraFlags @testDefines
         if ($LASTEXITCODE -ne 0) { throw "Windows test build failed." }
 
-        $builtWinDir = Join-Path $FLUTTER_DIR "build\windows\x64\runner\$BuildMode"
         $targetWinDir = Join-Path $BIN_OUT "texttalk-test-windows"
         if (Test-Path $targetWinDir) { Remove-Item -Path $targetWinDir -Recurse -Force }
         New-Item -ItemType Directory -Path $targetWinDir -Force | Out-Null

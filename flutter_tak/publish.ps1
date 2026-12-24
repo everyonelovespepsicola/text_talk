@@ -153,11 +153,19 @@ if (Test-Path $BUILT_ARM64_APK) {
     Copy-Item -Path $BUILT_ARM64_APK -Destination $TARGET_ARM64_APK -Force
 }
 
-flutter build windows
-flutter build web
-
 $BUILT_EXE_DIR = "$SCRIPT_DIR\build\windows\x64\runner\Release"
 $TARGET_EXE_DIR = "$BIN_OUT\texttalk-windows-release"
+
+# Clear cached flutter_assets before building Windows so incremental CMake/flutter_assemble
+# never reuses a stale tree-shaken MaterialIcons-Regular.otf from an earlier build.
+$WIN_STALE_ASSETS = "$SCRIPT_DIR\build\flutter_assets"
+if (Test-Path $WIN_STALE_ASSETS) { Remove-Item -Path $WIN_STALE_ASSETS -Recurse -Force }
+if (Test-Path "$BUILT_EXE_DIR\data\flutter_assets") {
+    Remove-Item -Path "$BUILT_EXE_DIR\data\flutter_assets" -Recurse -Force
+}
+
+flutter build windows --no-tree-shake-icons
+flutter build web
 
 $BUILT_WEB_DIR = "$SCRIPT_DIR\build\web"
 $TARGET_WEB_DIR = "$BIN_OUT\texttalk-web-release"
@@ -177,6 +185,9 @@ if (Test-Path $BUILT_EXE_DIR) {
     }
 
     if (-not (Test-Path $TARGET_EXE_DIR)) { New-Item -ItemType Directory -Path $TARGET_EXE_DIR -Force | Out-Null }
+    if (Test-Path "$TARGET_EXE_DIR\data\flutter_assets") {
+        Remove-Item -Path "$TARGET_EXE_DIR\data\flutter_assets" -Recurse -Force
+    }
     Copy-Item -Path "$BUILT_EXE_DIR\*" -Destination $TARGET_EXE_DIR -Recurse -Force
 }
 

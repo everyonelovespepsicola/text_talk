@@ -546,14 +546,15 @@ class TorrentsScreen extends StatelessWidget {
                                           ),
                                         )
                                       else
-                                        OutlinedButton(
+                                        OutlinedButton.icon(
                                           style: OutlinedButton.styleFrom(
                                             foregroundColor: const Color(0xFFFF7043),
                                             side: const BorderSide(color: Color(0xFF4A2A2A)),
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                           ),
                                           onPressed: () => manager.removeTorrent(t.torrentId),
-                                          child: const Text('Remove', style: TextStyle(fontSize: 11)),
+                                          icon: const Icon(Icons.remove_circle_outline, size: 13),
+                                          label: const Text('Remove', style: TextStyle(fontSize: 10)),
                                         ),
                                     ],
                                   ),

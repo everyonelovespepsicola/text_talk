@@ -2105,7 +2105,7 @@ void main() {
     );
     expect(seeded, isNotNull);
 
-    // Non-uploader sees Remove, not Delete.
+    // Non-uploader sees compact Remove with icon, not Delete.
     await tester.pumpWidget(
       MaterialApp(
         home: TorrentsScreen(
@@ -2117,9 +2117,11 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Remove'), findsOneWidget);
+    expect(find.byIcon(Icons.remove_circle_outline), findsOneWidget);
+    expect(tester.widget<Text>(find.text('Remove')).style?.fontSize, 10);
     expect(find.text('Delete'), findsNothing);
 
-    // Uploader sees Delete, not Remove, and tapping Delete clears both uploader and peer.
+    // Uploader sees Delete with trash icon, not Remove, and tapping Delete clears both uploader and peer.
     await tester.pumpWidget(
       MaterialApp(
         home: TorrentsScreen(
@@ -2131,6 +2133,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Delete'), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline), findsOneWidget);
     expect(find.text('Remove'), findsNothing);
 
     await tester.tap(find.text('Delete'));
