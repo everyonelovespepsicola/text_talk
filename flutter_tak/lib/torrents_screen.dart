@@ -172,63 +172,95 @@ class TorrentsScreen extends StatelessWidget {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ROOM TORRENT SWARM',
-                              style: TextStyle(
-                                color: secondaryAccent,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            const Text(
-                              'On-demand P2P files & folders shared inside the current room',
-                              style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
-                            ),
-                          ],
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isCompact = constraints.maxWidth < 650;
+                    final titleWidget = Text(
+                      'ROOM TORRENT SWARM',
+                      style: TextStyle(
+                        color: secondaryAccent,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    );
+                    const subtitleWidget = Text(
+                      'On-demand P2P files & folders shared inside the current room',
+                      style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                    );
+                    final buttonsWrap = Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primaryAccent,
+                            foregroundColor: onPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          ),
+                          onPressed: inActiveSession ? () => _pickAndSeedFile(context) : null,
+                          icon: const Icon(Icons.upload_file, size: 15),
+                          label: const Text(
+                            'Seed File',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                          ),
                         ),
-                      ),
-                      Wrap(
-                        spacing: 6,
-                        children: [
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryAccent,
-                              foregroundColor: onPrimary,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            ),
-                            onPressed: inActiveSession ? () => _pickAndSeedFile(context) : null,
-                            icon: const Icon(Icons.upload_file, size: 15),
-                            label: const Text(
-                              'Seed File',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
-                            ),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF00897B),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                           ),
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF00897B),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            ),
-                            onPressed: inActiveSession ? () => _pickAndSeedFolder(context) : null,
-                            icon: const Icon(Icons.create_new_folder, size: 15),
-                            label: const Text(
-                              'Seed Folder',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
-                            ),
+                          onPressed: inActiveSession ? () => _pickAndSeedFolder(context) : null,
+                          icon: const Icon(Icons.create_new_folder, size: 15),
+                          label: const Text(
+                            'Seed Folder',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
                           ),
-                        ],
-                      ),
-                    ],
-                  ),
+                        ),
+                      ],
+                    );
+
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+                      child: isCompact
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                titleWidget,
+                                const SizedBox(height: 6),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    const Expanded(flex: 35, child: subtitleWidget),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      flex: 65,
+                                      child: Align(
+                                        alignment: Alignment.centerRight,
+                                        child: buttonsWrap,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            )
+                          : Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      titleWidget,
+                                      const SizedBox(height: 2),
+                                      subtitleWidget,
+                                    ],
+                                  ),
+                                ),
+                                buttonsWrap,
+                              ],
+                            ),
+                    );
+                  },
                 ),
 
                 Container(
@@ -243,6 +275,7 @@ class TorrentsScreen extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(
+                        flex: 4,
                         child: Text(
                           inActiveSession
                               ? 'Room: ${ChatLogic.formatRoomDisplay(activeRoomPin)}'
@@ -255,12 +288,20 @@ class TorrentsScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                      Text(
-                        'Loaded: ${items.length}  •  Seed: $seedingCount  •  DL: $downloadingCount',
-                        style: TextStyle(
-                          color: secondaryAccent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
+                      const SizedBox(width: 8),
+                      Flexible(
+                        flex: 6,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            'Loaded: ${items.length}  •  Seed: $seedingCount  •  DL: $downloadingCount',
+                            style: TextStyle(
+                              color: secondaryAccent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ),
                       ),
                     ],

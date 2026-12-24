@@ -1850,6 +1850,57 @@ void main() {
       }
     }
   });
+
+  testWidgets('TorrentsScreen uses two-row header on mobile widths without overflow', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final manager = RoomTorrentManager(candidateRootsOverride: const []);
+    manager.bindSession(
+      roomPin: 'test5:123456',
+      localClientId: 'mobile_ui',
+      myHandle: 'power',
+      sendDirectPacket: (_) async => true,
+      sendControlPacket: (_) async => true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.themes[1]),
+        home: TorrentsScreen(
+          manager: manager,
+          activeRoomPin: 'test5:123456',
+          inActiveSession: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    // Also verify compact mobile viewport fits subtitle, Seed File, and Seed Folder on row 2 even under Ahem monospace font.
+    tester.view.physicalSize = const Size(540, 844);
+    await tester.pump();
+
+    final titleRect = tester.getRect(find.text('ROOM TORRENT SWARM'));
+    final subtitleRect = tester.getRect(find.text('On-demand P2P files & folders shared inside the current room'));
+    final seedFileRect = tester.getRect(find.text('Seed File'));
+    final seedFolderRect = tester.getRect(find.text('Seed Folder'));
+
+    // Title sits on its own top row above subtitle and Seed File / Seed Folder buttons.
+    expect(titleRect.bottom, lessThanOrEqualTo(subtitleRect.top));
+    expect(titleRect.bottom, lessThanOrEqualTo(seedFileRect.top));
+    // Subtitle sits to the left of Seed File, which sits to the left of Seed Folder on mobile row 2.
+    expect(subtitleRect.right, lessThanOrEqualTo(seedFileRect.left));
+    expect(seedFileRect.right, lessThanOrEqualTo(seedFolderRect.left));
+    expect(tester.takeException(), isNull);
+
+    await manager.clearSession();
+    manager.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {
