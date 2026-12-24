@@ -12,6 +12,7 @@ class TorrentsScreen extends StatelessWidget {
   final String activeRoomPin;
   final bool inActiveSession;
   final Future<void> Function(RoomTorrent torrent)? onSeedAdded;
+  final VoidCallback? onBack;
 
   const TorrentsScreen({
     super.key,
@@ -19,6 +20,7 @@ class TorrentsScreen extends StatelessWidget {
     required this.activeRoomPin,
     required this.inActiveSession,
     this.onSeedAdded,
+    this.onBack,
   });
 
   Future<void> _pickAndSeedFile(BuildContext context) async {
@@ -175,13 +177,26 @@ class TorrentsScreen extends StatelessWidget {
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final isCompact = constraints.maxWidth < 650;
-                    final titleWidget = Text(
-                      'ROOM TORRENT SWARM',
-                      style: TextStyle(
-                        color: secondaryAccent,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
+                    final titleWidget = Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (onBack != null)
+                          IconButton(
+                            tooltip: 'Back to Chat',
+                            padding: const EdgeInsets.only(right: 6),
+                            constraints: const BoxConstraints(),
+                            icon: Icon(Icons.arrow_back, color: secondaryAccent, size: 22),
+                            onPressed: onBack,
+                          ),
+                        Text(
+                          'Shared Files',
+                          style: TextStyle(
+                            color: secondaryAccent,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
                     );
                     const subtitleWidget = Text(
                       'On-demand P2P files & folders shared inside the current room',

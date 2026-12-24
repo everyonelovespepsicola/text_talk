@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'theme_engine.dart';
 import 'chat_logic.dart';
 import 'connection_screen.dart';
@@ -43,6 +42,7 @@ class TextTalkApp extends StatefulWidget {
 class _TextTalkAppState extends State<TextTalkApp> {
   DarkThemePalette _activePalette = ThemeEngine.themes[0];
   bool _onionMode = false;
+  bool _activeRoomIsOnion = false;
 
   @override
   void initState() {
@@ -74,10 +74,18 @@ class _TextTalkAppState extends State<TextTalkApp> {
     ChatLogic.saveOnionMode(enabled);
   }
 
+  void _changeActiveRoomOnion(bool active) {
+    if (_activeRoomIsOnion == active) return;
+    setState(() {
+      _activeRoomIsOnion = active;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final effectivePalette =
-        _onionMode ? ThemeEngine.onionStealthTheme : _activePalette;
+    final effectivePalette = (_onionMode || _activeRoomIsOnion)
+        ? ThemeEngine.onionStealthTheme
+        : _activePalette;
     return MaterialApp(
       title: 'TextTalk E2EE Mobile Chat',
       debugShowCheckedModeBanner: false,
@@ -87,16 +95,20 @@ class _TextTalkAppState extends State<TextTalkApp> {
         onionMode: _onionMode,
         onThemeCityChanged: _changeThemeCity,
         onOnionModeChanged: _changeOnionMode,
+        onActiveRoomOnionChanged: _changeActiveRoomOnion,
       ),
     );
   }
 }
+
+enum _AppView { home, chat, files, settings, test }
 
 class MainTabShell extends StatefulWidget {
   final DarkThemePalette activePalette;
   final bool onionMode;
   final Function(String city) onThemeCityChanged;
   final Function(bool enabled)? onOnionModeChanged;
+  final Function(bool active)? onActiveRoomOnionChanged;
 
   const MainTabShell({
     Key? key,
@@ -104,6 +116,7 @@ class MainTabShell extends StatefulWidget {
     this.onionMode = false,
     required this.onThemeCityChanged,
     this.onOnionModeChanged,
+    this.onActiveRoomOnionChanged,
   }) : super(key: key);
 
   @override
@@ -114,23 +127,13 @@ class _MainTabShellState extends State<MainTabShell> {
   final GlobalKey<State<ConnectionScreen>> _connectionKey = GlobalKey();
   final GlobalKey<ChatScreenState> _chatKey = GlobalKey();
   final RoomTorrentManager _torrentManager = RoomTorrentManager();
-  final Set<int> _visitedTabs = {0};
-  int _currentIndex = 0;
+
+  _AppView _view = _AppView.home;
   String _activeHandle = "";
   String _activeRoomPin = "";
+  RoomTransportMode _activeRoomMode = RoomTransportMode.auto;
   bool _inActiveChatSession = false;
   String _activeRelayUrl = ChatLogic.defaultRelay;
-
-  @override
-  void didUpdateWidget(covariant MainTabShell oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.onionMode != widget.onionMode && _inActiveChatSession) {
-      unawaited(_torrentManager.clearSession());
-      setState(() {
-        _inActiveChatSession = false;
-      });
-    }
-  }
 
   @override
   void dispose() {
@@ -138,8 +141,13 @@ class _MainTabShellState extends State<MainTabShell> {
     super.dispose();
   }
 
-  Future<void> _startChatSession(String handle, String pin) async {
+  Future<void> _startChatSession(
+    String handle,
+    String pin, [
+    RoomTransportMode? explicitMode,
+  ]) async {
     final activeRelay = await ChatLogic.loadActiveRelay();
+    final mode = explicitMode ?? await ChatLogic.resolveEffectiveRoomMode(pin);
     if (!mounted) return;
     if (_activeRoomPin != pin) {
       await _torrentManager.clearSession();
@@ -148,29 +156,32 @@ class _MainTabShellState extends State<MainTabShell> {
     setState(() {
       _activeHandle = handle;
       _activeRoomPin = pin;
+      _activeRoomMode = mode;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
       _inActiveChatSession = true;
-      _visitedTabs.add(1);
-      _currentIndex = 1; // Switch to Chat tab
+      _view = _AppView.chat;
     });
+    widget.onActiveRoomOnionChanged?.call(mode == RoomTransportMode.onion);
   }
 
   void _exitChatSession() {
     unawaited(_torrentManager.clearSession());
+    widget.onActiveRoomOnionChanged?.call(false);
     setState(() {
       _inActiveChatSession = false;
-      _currentIndex = 0; // Switch to Connect tab
+      _view = _AppView.home;
     });
     dynamic state = _connectionKey.currentState;
     state?.refreshSavedData();
   }
 
-  void _switchTab(int index) {
-    setState(() {
-      _visitedTabs.add(index);
-      _currentIndex = index;
-    });
-    if (index == 0) {
+  void _handleSystemBack() {
+    if (_view == _AppView.files) {
+      setState(() => _view = _AppView.chat);
+    } else if (_view == _AppView.chat) {
+      _exitChatSession();
+    } else if (_view == _AppView.settings || _view == _AppView.test) {
+      setState(() => _view = _AppView.home);
       dynamic state = _connectionKey.currentState;
       state?.refreshSavedData();
     }
@@ -178,176 +189,94 @@ class _MainTabShellState extends State<MainTabShell> {
 
   @override
   Widget build(BuildContext context) {
-    final List<Widget> pages = [
-      ConnectionScreen(
-        key: _connectionKey,
-        onionMode: widget.onionMode,
-        onConnect: _startChatSession,
-      ),
-      _inActiveChatSession
-          ? ChatScreen(
-              key: _chatKey,
-              handle: _activeHandle,
-              roomPin: _activeRoomPin,
-              relayUrl: _activeRelayUrl,
-              onionMode: widget.onionMode,
-              torrentManager: _torrentManager,
-              onOpenTorrentsTab: () => _switchTab(2),
-              onExit: _exitChatSession,
-            )
-          : Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  SvgPicture.asset(
-                    'assets/logo.SVG',
-                    width: 88,
-                    height: 88,
+    final stackIndex = switch (_view) {
+      _AppView.home => 0,
+      _AppView.chat => _inActiveChatSession ? 1 : 0,
+      _AppView.files => 2,
+      _AppView.settings => 3,
+      _AppView.test => kTextTalkTestMode ? 4 : 0,
+    };
+
+    return PopScope(
+      canPop: _view == _AppView.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleSystemBack();
+        }
+      },
+      child: IndexedStack(
+        index: stackIndex,
+        children: [
+          ConnectionScreen(
+            key: _connectionKey,
+            onionMode: widget.onionMode,
+            onConnect: (h, p) => _startChatSession(h, p),
+            onConnectWithMode: (h, p, m) => _startChatSession(h, p, m),
+            onOpenSettings: () => setState(() => _view = _AppView.settings),
+            onOpenTestHarness: kTextTalkTestMode
+                ? () => setState(() => _view = _AppView.test)
+                : null,
+          ),
+          _inActiveChatSession
+              ? KeyedSubtree(
+                  key: ValueKey('${_activeRoomPin}_${_activeRoomMode.name}'),
+                  child: ChatScreen(
+                    key: _chatKey,
+                    handle: _activeHandle,
+                    roomPin: _activeRoomPin,
+                    relayUrl: _activeRelayUrl,
+                    onionMode: _activeRoomMode == RoomTransportMode.onion || widget.onionMode,
+                    transportMode: _activeRoomMode,
+                    torrentManager: _torrentManager,
+                    onOpenTorrentsTab: () => setState(() => _view = _AppView.files),
+                    onExit: _exitChatSession,
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'No Active Chat Session',
-                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Enter a Room PIN on the Connect tab to start chatting!',
-                    style: TextStyle(color: Color(0xFF708090), fontSize: 13),
-                  ),
-                ],
+                )
+              : const SizedBox.shrink(),
+          TorrentsScreen(
+            manager: _torrentManager,
+            activeRoomPin: _activeRoomPin,
+            inActiveSession: _inActiveChatSession,
+            onBack: () => setState(() => _view = _AppView.chat),
+            onSeedAdded: (torrent) async {
+              _chatKey.currentState?.addLocalSeedMessage(torrent);
+            },
+          ),
+          SettingsScreen(
+            onionMode: widget.onionMode,
+            onOnionModeChanged: widget.onOnionModeChanged,
+            onBack: () {
+              setState(() => _view = _AppView.home);
+              dynamic state = _connectionKey.currentState;
+              state?.refreshSavedData();
+            },
+            onSettingsChanged: () {
+              dynamic state = _connectionKey.currentState;
+              state?.refreshSavedData();
+              setState(() {});
+            },
+            onThemeCityChanged: widget.onThemeCityChanged,
+          ),
+          if (kTextTalkTestMode)
+            Scaffold(
+              appBar: AppBar(
+                backgroundColor: widget.activePalette.cardColor,
+                leading: IconButton(
+                  icon: Icon(Icons.arrow_back, color: widget.activePalette.secondaryAccent),
+                  onPressed: () => setState(() => _view = _AppView.home),
+                ),
+                title: Text(
+                  'Internal Test Harness',
+                  style: TextStyle(color: widget.activePalette.secondaryAccent),
+                ),
               ),
-            ),
-      _visitedTabs.contains(2)
-          ? TorrentsScreen(
-              manager: _torrentManager,
-              activeRoomPin: _activeRoomPin,
-              inActiveSession: _inActiveChatSession,
-              onSeedAdded: (torrent) async {
-                _chatKey.currentState?.addLocalSeedMessage(torrent);
-              },
-            )
-          : const SizedBox.shrink(),
-      _visitedTabs.contains(3)
-          ? SettingsScreen(
-              onionMode: widget.onionMode,
-              onOnionModeChanged: widget.onOnionModeChanged,
-              onSettingsChanged: () {
-                dynamic state = _connectionKey.currentState;
-                state?.refreshSavedData();
-                setState(() {});
-              },
-              onThemeCityChanged: widget.onThemeCityChanged,
-            )
-          : const SizedBox.shrink(),
-      if (kTextTalkTestMode)
-        _visitedTabs.contains(4)
-            ? TestHarnessTab(
+              body: TestHarnessTab(
                 onLaunchLoopbackDemoRoom: () {
                   _startChatSession('TestUser', '324842');
                 },
-              )
-            : const SizedBox.shrink(),
-    ];
-
-    return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: pages,
-      ),
-      bottomNavigationBar: ListenableBuilder(
-        listenable: _torrentManager,
-        builder: (context, _) {
-          final torrentCount = _torrentManager.torrents.length;
-          final torrentsLabel = torrentCount > 0 ? '[TORRENTS ($torrentCount)]' : '[TORRENTS]';
-          final inactiveButtonBg = Color.lerp(
-            widget.activePalette.cardColor,
-            widget.activePalette.backgroundColor,
-            0.35,
-          )!;
-          return Container(
-            height: 54,
-            decoration: BoxDecoration(
-              color: widget.activePalette.backgroundColor,
-              border: Border(
-                top: BorderSide(color: widget.activePalette.cardColor, width: 1),
               ),
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildDockButton(
-                    label: '[CONNECT]',
-                    index: 0,
-                    activeColor: widget.activePalette.primaryAccent,
-                    inactiveColor: inactiveButtonBg,
-                  ),
-                ),
-                Expanded(
-                  child: _buildDockButton(
-                    label: '[CHAT]',
-                    index: 1,
-                    activeColor: widget.activePalette.primaryAccent,
-                    inactiveColor: inactiveButtonBg,
-                  ),
-                ),
-                Expanded(
-                  child: _buildDockButton(
-                    label: torrentsLabel,
-                    index: 2,
-                    activeColor: widget.activePalette.primaryAccent,
-                    inactiveColor: inactiveButtonBg,
-                  ),
-                ),
-                Expanded(
-                  child: _buildDockButton(
-                    label: '[SETTINGS]',
-                    index: 3,
-                    activeColor: widget.activePalette.primaryAccent,
-                    inactiveColor: inactiveButtonBg,
-                  ),
-                ),
-                if (kTextTalkTestMode)
-                  Expanded(
-                    child: _buildDockButton(
-                      label: '[TEST]',
-                      index: 4,
-                      activeColor: const Color(0xFF9C27B0),
-                      inactiveColor: inactiveButtonBg,
-                    ),
-                  ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildDockButton({
-    required String label,
-    required int index,
-    required Color activeColor,
-    required Color inactiveColor,
-  }) {
-    final isSelected = _currentIndex == index;
-    final fg = isSelected ? ThemeEngine.contrastForeground(activeColor) : Colors.white;
-    return InkWell(
-      onTap: () => _switchTab(index),
-      child: Container(
-        alignment: Alignment.center,
-        margin: const EdgeInsets.all(4.0),
-        decoration: BoxDecoration(
-          color: isSelected ? activeColor : inactiveColor,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: fg,
-            fontSize: 12,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-          ),
-        ),
+        ],
       ),
     );
   }

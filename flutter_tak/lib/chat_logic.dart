@@ -16,6 +16,51 @@ enum NetworkEnvironment {
   localWifi,
 }
 
+enum RoomTransportMode {
+  auto,
+  swarm,
+  ntfy,
+  onion,
+}
+
+extension RoomTransportModeX on RoomTransportMode {
+  String get wireValue => name;
+
+  String get label {
+    switch (this) {
+      case RoomTransportMode.auto:
+        return 'Auto / Fast (Recommended)';
+      case RoomTransportMode.swarm:
+        return 'Torrent Swarm';
+      case RoomTransportMode.ntfy:
+        return 'Cloud Relay (ntfy)';
+      case RoomTransportMode.onion:
+        return 'Dark Web (.onion)';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case RoomTransportMode.auto:
+        return 'Auto';
+      case RoomTransportMode.swarm:
+        return 'Swarm';
+      case RoomTransportMode.ntfy:
+        return 'Cloud';
+      case RoomTransportMode.onion:
+        return 'Dark Web';
+    }
+  }
+
+  static RoomTransportMode? fromWire(String? raw) {
+    final clean = (raw ?? '').trim().toLowerCase();
+    for (final mode in RoomTransportMode.values) {
+      if (mode.name == clean) return mode;
+    }
+    return null;
+  }
+}
+
 enum _RelayPostStatus {
   ok,
   rateLimited,
@@ -127,6 +172,9 @@ class ChatLogic {
   static const String keyCustomSwarmTrackers = "custom_swarm_trackers";
   static const String keyOnionMode = "dark_web_onion_mode";
   static const String _keyRoomOnionSeedPrefix = "room_onion_seed_v1_";
+  static const String _keyRoomOnionPrivPrefix = "room_onion_priv_v1_";
+  static const String _keyRoomTransportPrefix = "room_transport_v1_";
+  static const String _keyRoomPreviewPrefix = "room_preview_v1_";
   static const String defaultRelay = "https://ntfy.sh";
   static const String defaultRelayName = "Public Relay (ntfy.sh)";
   static const String defaultPublicKey = "";
@@ -514,6 +562,119 @@ class ChatLogic {
     final saved = (prefs.getString(key) ?? '').trim();
     final parsed = parseOnionEndpoint(saved);
     return parsed == null ? null : '${parsed.host}:${parsed.port}';
+  }
+
+  /// Persists the v3 ED25519 private key for a Dark Web room so its `.onion` address stays constant.
+  static Future<void> saveRoomOnionPrivateKey(String roomKey, String? privateKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomOnionPrivPrefix${getTopicHash(roomKey)}';
+    final clean = (privateKey ?? '').trim();
+    if (clean.isEmpty) {
+      await prefs.remove(key);
+      return;
+    }
+    await prefs.setString(key, clean);
+  }
+
+  static Future<String?> loadRoomOnionPrivateKey(String roomKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomOnionPrivPrefix${getTopicHash(roomKey)}';
+    final saved = (prefs.getString(key) ?? '').trim();
+    return saved.isEmpty ? null : saved;
+  }
+
+  /// Persists the transport mode selected for a specific conversation.
+  static Future<void> saveRoomTransportMode(String roomKey, RoomTransportMode mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomTransportPrefix${getTopicHash(roomKey)}';
+    await prefs.setString(key, mode.wireValue);
+  }
+
+  static Future<RoomTransportMode?> loadRoomTransportMode(String roomKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomTransportPrefix${getTopicHash(roomKey)}';
+    final mode = RoomTransportModeX.fromWire(prefs.getString(key));
+    if (kIsWeb && mode == RoomTransportMode.onion) {
+      return RoomTransportMode.auto;
+    }
+    return mode;
+  }
+
+  static Future<RoomTransportMode> resolveEffectiveRoomMode(String roomKey) async {
+    final perRoom = await loadRoomTransportMode(roomKey);
+    if (perRoom != null) return perRoom;
+    if (!kIsWeb && await loadOnionMode()) return RoomTransportMode.onion;
+    final useSwarm = await loadUseSwarmTrackers();
+    return useSwarm ? RoomTransportMode.auto : RoomTransportMode.ntfy;
+  }
+
+  static Future<void> saveRoomLastPreview(
+    String roomKey, {
+    required String text,
+    required DateTime timestamp,
+    bool incrementUnread = false,
+  }) async {
+    final cleanRoom = roomKey.trim();
+    if (cleanRoom.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomPreviewPrefix${getTopicHash(cleanRoom)}';
+    int unread = 0;
+    if (incrementUnread) {
+      final existing = await loadRoomLastPreview(cleanRoom);
+      unread = (existing?.unreadCount ?? 0) + 1;
+    }
+    await prefs.setString(
+      key,
+      jsonEncode({
+        'text': text.trim(),
+        'ts': timestamp.millisecondsSinceEpoch,
+        'unread': unread,
+      }),
+    );
+  }
+
+  static Future<void> clearRoomUnread(String roomKey) async {
+    final existing = await loadRoomLastPreview(roomKey);
+    if (existing == null || existing.unreadCount == 0) return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomPreviewPrefix${getTopicHash(roomKey)}';
+    await prefs.setString(
+      key,
+      jsonEncode({
+        'text': existing.text,
+        'ts': existing.timestamp.millisecondsSinceEpoch,
+        'unread': 0,
+      }),
+    );
+  }
+
+  static Future<({String text, DateTime timestamp, int unreadCount})?> loadRoomLastPreview(
+    String roomKey,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_keyRoomPreviewPrefix${getTopicHash(roomKey)}';
+    final raw = prefs.getString(key);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final text = (decoded['text'] ?? '').toString();
+      final tsMs = decoded['ts'] is int
+          ? decoded['ts'] as int
+          : int.tryParse('${decoded['ts']}') ?? 0;
+      final unread = decoded['unread'] is int
+          ? decoded['unread'] as int
+          : int.tryParse('${decoded['unread']}') ?? 0;
+      return (
+        text: text,
+        timestamp: tsMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(tsMs).toLocal()
+            : DateTime.now(),
+        unreadCount: unread < 0 ? 0 : unread,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<SecretKey> _deriveRoomKey(String pin) async {
@@ -1659,6 +1820,112 @@ class ChatLogic {
     final target = pin.trim();
     list.removeWhere((p) => p.trim() == target || p.trim().isEmpty);
     await prefs.setStringList(keyRecentPeers, list);
+    if (target.isNotEmpty) {
+      final topic = getTopicHash(target);
+      await prefs.remove('$_keyRoomOnionSeedPrefix$topic');
+      await prefs.remove('$_keyRoomOnionPrivPrefix$topic');
+      await prefs.remove('$_keyRoomTransportPrefix$topic');
+      await prefs.remove('$_keyRoomPreviewPrefix$topic');
+    }
+  }
+
+  /// Encodes all room parameters (name, secret, transport mode, optional .onion, relay, trackers)
+  /// into a single opaque, non-human-readable `tt1:...` invite token.
+  static String encodeInviteToken(
+    String roomKey, {
+    RoomTransportMode? mode,
+    String? onionEndpoint,
+    String? relayUrl,
+    List<String>? trackers,
+  }) {
+    final cleanKey = roomKey.trim();
+    final parts = splitRoomKey(cleanKey);
+    final parsedOnion =
+        onionEndpoint == null ? null : parseOnionEndpoint(onionEndpoint);
+    final payload = <String, dynamic>{
+      'v': 1,
+      'k': cleanKey,
+      if (parts.roomName.isNotEmpty) 'n': parts.roomName,
+      if (mode != null) 'm': mode.wireValue,
+      if (parsedOnion != null) 'o': '${parsedOnion.host}:${parsedOnion.port}',
+      if (relayUrl != null &&
+          relayUrl.trim().isNotEmpty &&
+          relayUrl.trim() != defaultRelay)
+        'r': relayUrl.trim(),
+      if (trackers != null && trackers.isNotEmpty) 't': trackers,
+    };
+    final b64 = base64UrlEncode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
+    return 'tt1:$b64';
+  }
+
+  /// Decodes a unified `tt1:...` invite token (or `texttalk://join/<token>` or legacy `magnet:?...`).
+  static ({
+    String roomKey,
+    String roomName,
+    String pin,
+    RoomTransportMode? mode,
+    List<String> trackers,
+    String? onionEndpoint,
+    String? relayUrl,
+  })?
+      decodeInviteToken(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    final tokenMatch = RegExp(r'(?:texttalk://join/)?(tt1:[A-Za-z0-9_-]+)').firstMatch(trimmed);
+    if (tokenMatch != null) {
+      try {
+        var encoded = tokenMatch.group(1)!.substring(4);
+        final mod = encoded.length % 4;
+        if (mod != 0) {
+          encoded = encoded.padRight(encoded.length + (4 - mod), '=');
+        }
+        final decoded = jsonDecode(utf8.decode(base64Url.decode(encoded)));
+        if (decoded is! Map<String, dynamic>) return null;
+        final roomKey = (decoded['k'] ?? '').toString().trim();
+        if (roomKey.isEmpty) return null;
+        final parts = splitRoomKey(roomKey);
+        final roomName = (decoded['n'] ?? '').toString().trim();
+        final mode = RoomTransportModeX.fromWire(decoded['m']?.toString());
+        final rawOnion = (decoded['o'] ?? '').toString().trim();
+        final parsedOnion = rawOnion.isEmpty ? null : parseOnionEndpoint(rawOnion);
+        final relayUrl = (decoded['r'] ?? '').toString().trim();
+        final trackers = (decoded['t'] is List)
+            ? (decoded['t'] as List)
+                .map((e) => e.toString().trim())
+                .where((e) => e.startsWith('wss://') || e.startsWith('ws://'))
+                .toList()
+            : const <String>[];
+        return (
+          roomKey: roomKey,
+          roomName: roomName.isNotEmpty
+              ? roomName
+              : (parts.roomName.isNotEmpty ? parts.roomName : roomKey),
+          pin: parts.pin,
+          mode: mode,
+          trackers: trackers,
+          onionEndpoint:
+              parsedOnion == null ? null : '${parsedOnion.host}:${parsedOnion.port}',
+          relayUrl: relayUrl.isEmpty ? null : relayUrl,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final magnet = parseMagnetUri(trimmed);
+    if (magnet != null) {
+      return (
+        roomKey: magnet.roomKey,
+        roomName: magnet.roomName,
+        pin: magnet.pin,
+        mode: magnet.onionEndpoint != null ? RoomTransportMode.onion : null,
+        trackers: magnet.trackers,
+        onionEndpoint: magnet.onionEndpoint,
+        relayUrl: null,
+      );
+    }
+    return null;
   }
 
   /// Formats a chat message timestamp in local time:

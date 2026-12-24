@@ -9,6 +9,8 @@ class SettingsScreen extends StatefulWidget {
   final Function(String city)? onThemeCityChanged;
   final bool onionMode;
   final Function(bool enabled)? onOnionModeChanged;
+  final VoidCallback? onBack;
+  final bool initiallyExpandedAdvanced;
 
   const SettingsScreen({
     Key? key,
@@ -16,6 +18,8 @@ class SettingsScreen extends StatefulWidget {
     this.onThemeCityChanged,
     this.onionMode = false,
     this.onOnionModeChanged,
+    this.onBack,
+    this.initiallyExpandedAdvanced = false,
   }) : super(key: key);
 
   @override
@@ -23,6 +27,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  final TextEditingController _nameController = TextEditingController();
   final TextEditingController _hostController = TextEditingController();
   final TextEditingController _portController = TextEditingController();
   final TextEditingController _authTokenController = TextEditingController();
@@ -54,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _nameController.dispose();
     _hostController.dispose();
     _portController.dispose();
     _authTokenController.dispose();
@@ -63,6 +69,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadFeatureToggles() async {
+    final userConfig = await ChatLogic.loadUserConfig();
     final activeRelay = await ChatLogic.loadActiveRelay();
     final themeCity = await ChatLogic.loadThemeCity();
     final historySince = await ChatLogic.loadHistorySince();
@@ -71,6 +78,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final onionMode = await ChatLogic.loadOnionMode();
     if (!mounted) return;
     setState(() {
+      if (_nameController.text.isEmpty) {
+        _nameController.text = userConfig['user_name'] ?? 'User';
+      }
       _selectedCityTheme = themeCity;
       _useSwarmTrackers = useSwarm;
       _onionMode = widget.onionMode || onionMode;
@@ -455,24 +465,142 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
+      appBar: AppBar(
+        backgroundColor: cardBg,
+        elevation: 1,
+        automaticallyImplyLeading: false,
+        leading: widget.onBack != null
+            ? IconButton(
+                tooltip: 'Back',
+                icon: Icon(Icons.arrow_back, color: secondaryAccent),
+                onPressed: widget.onBack,
+              )
+            : null,
+        title: Text(
+          'Settings',
+          style: TextStyle(color: secondaryAccent, fontSize: 18, fontWeight: FontWeight.bold),
+        ),
+      ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(14.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(height: 8),
-              Text(
-                'RELAY SERVER & PRIVACY CONTROLS',
-                style: TextStyle(
-                  color: secondaryAccent,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
+              // 1. Simple Profile & Theme Card (Always visible)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12.0),
+                decoration: BoxDecoration(
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: borderAccent, width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Your Display Name:',
+                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _nameController,
+                            style: const TextStyle(color: Colors.white, fontSize: 14),
+                            decoration: InputDecoration(
+                              hintText: 'e.g. Mom or Alex',
+                              hintStyle: const TextStyle(color: Color(0xFF506070)),
+                              filled: true,
+                              fillColor: inputBg,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primaryAccent,
+                            foregroundColor: onPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          ),
+                          onPressed: () async {
+                            final name = _nameController.text.trim().isEmpty
+                                ? 'User'
+                                : _nameController.text.trim();
+                            final existing = await ChatLogic.loadUserConfig();
+                            await ChatLogic.saveUserConfig(name, existing['room_pin'] ?? '');
+                            if (!context.mounted) return;
+                            widget.onSettingsChanged?.call();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Saved display name "$name"')),
+                            );
+                          },
+                          child: const Text('Save', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    Divider(color: borderAccent, height: 22),
+                    Text(
+                      _onionMode
+                          ? 'Active App Theme Palette (Overridden by Onion Dark):'
+                          : 'Active App Theme Palette:',
+                      style: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      value: _selectedCityTheme,
+                      dropdownColor: cardBg,
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: inputBg,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                      ),
+                      items: ThemeEngine.themes
+                          .map((t) => DropdownMenuItem(
+                                value: t.name,
+                                child: Text('🏙️ ${t.name}'),
+                              ))
+                          .toList(),
+                      onChanged: _onionMode ? null : _onThemeCitySelected,
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 14),
 
-              // -1. Dark Web Tor Onion Mode & Stealth Theme Override Card
+              // 2. Collapsible Power-User / Advanced Network Section
+              Material(
+                color: nestedBg,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: BorderSide(color: borderAccent, width: 1),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: ExpansionTile(
+                  initiallyExpanded: widget.initiallyExpandedAdvanced,
+                  iconColor: secondaryAccent,
+                  collapsedIconColor: const Color(0xFF90A0B0),
+                  title: Text(
+                    'Advanced Network & Relays',
+                    style: TextStyle(
+                      color: secondaryAccent,
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Tor Onion default, WebTorrent trackers, custom ntfy servers & history',
+                    style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
+                  ),
+                  childrenPadding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
+                  children: [
+                    // -1. Dark Web Tor Onion Mode & Stealth Theme Override Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
@@ -1026,32 +1154,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ],
                     ),
-                    Divider(color: borderAccent, height: 22),
-                    Text(
-                      _onionMode
-                          ? 'Active App Theme Palette (Overridden by Onion Dark):'
-                          : 'Active App Theme Palette:',
-                      style: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
-                    ),
-                    const SizedBox(height: 6),
-                    DropdownButtonFormField<String>(
-                      value: _selectedCityTheme,
-                      dropdownColor: cardBg,
-                      style: const TextStyle(color: Colors.white, fontSize: 14),
-                      decoration: InputDecoration(
-                        filled: true,
-                        fillColor: inputBg,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
-                      ),
-                      items: ThemeEngine.themes
-                          .map((t) => DropdownMenuItem(
-                                value: t.name,
-                                child: Text('🏙️ ${t.name}'),
-                              ))
-                          .toList(),
-                      onChanged: _onionMode ? null : _onThemeCitySelected,
-                    ),
+                  ],
+                ),
+              ),
                   ],
                 ),
               ),

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -30,14 +29,15 @@ void main() {
     await tester.pumpWidget(const TextTalkApp());
     await tester.pump();
     expect(find.byType(Image), findsOneWidget);
-    expect(find.text('[CONNECT]'), findsOneWidget);
-    expect(find.text('[CHAT]'), findsOneWidget);
-    expect(find.text('[TORRENTS]'), findsOneWidget);
-    expect(find.text('[SETTINGS]'), findsOneWidget);
+    expect(find.text('TextTalk'), findsOneWidget);
+    expect(find.text('Start chat'), findsOneWidget);
+    expect(find.byTooltip('Settings & Profile'), findsOneWidget);
 
-    await tester.tap(find.text('[CHAT]'));
-    await tester.pump();
-    expect(find.byType(SvgPicture), findsOneWidget);
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Start a Chat'), findsOneWidget);
+    expect(find.text('Join Chat'), findsOneWidget);
+    expect(find.text('Create Chat'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -134,7 +134,7 @@ void main() {
     expect(ChatLogic.enableDnsStealthMode, isFalse);
     expect(await ChatLogic.sendDnsMessage('123456', {'type': 'text', 'text': 'hi'}), isFalse);
 
-    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen(initiallyExpandedAdvanced: true)));
     await tester.pump();
     expect(find.textContaining('DNS Stealth'), findsNothing);
     expect(find.textContaining('CHIRP'), findsNothing);
@@ -431,7 +431,7 @@ void main() {
 
   testWidgets('SettingsScreen exposes Cloud Chat History with H/M/S note and preset chips', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen(initiallyExpandedAdvanced: true)));
     await tester.pumpAndSettle();
 
     expect(find.text('Cloud Chat History on Join:'), findsOneWidget);
@@ -583,7 +583,7 @@ void main() {
     await tester.pump();
 
     expect(followerState.debugIsLanGateway, isTrue);
-    expect(find.textContaining('SEEKING SWARM PEERS / RELAY'), findsWidgets);
+    expect(followerState.debugConnectionStatusText, contains('SEEKING SWARM PEERS / RELAY'));
     followerEngine.dispose();
   });
 
@@ -709,10 +709,11 @@ void main() {
     expect(decWrongPin, isNull);
   });
 
-  testWidgets('ConnectionScreen uses Room Name + Secret PIN without Desk ID labels', (WidgetTester tester) async {
+  testWidgets('ConnectionScreen uses Start chat sheet without Desk ID labels', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     String? connectedHandle;
     String? connectedRoomKey;
+    RoomTransportMode? connectedMode;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -720,6 +721,11 @@ void main() {
           onConnect: (handle, roomKey) {
             connectedHandle = handle;
             connectedRoomKey = roomKey;
+          },
+          onConnectWithMode: (handle, roomKey, mode) {
+            connectedHandle = handle;
+            connectedRoomKey = roomKey;
+            connectedMode = mode;
           },
         ),
       ),
@@ -730,17 +736,27 @@ void main() {
     expect(find.textContaining('849 203 118'), findsNothing);
     expect(find.textContaining('One-Time Security PIN'), findsNothing);
 
-    final fields = find.byType(TextField);
-    expect(fields, findsNWidgets(3));
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
 
-    await tester.enterText(fields.at(0), 'Alex');
-    await tester.enterText(fields.at(1), 'workshop');
-    await tester.enterText(fields.at(2), '482910');
-    await tester.tap(find.text('Connect'));
+    await tester.enterText(find.widgetWithText(TextField, 'e.g. Mom or Alex'), 'Alex');
+    await tester.enterText(find.widgetWithText(TextField, 'Chat Name (e.g. Family Chat)'), 'workshop');
+    await tester.tap(find.text('Use custom secret PIN (optional)'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.widgetWithText(TextField, 'Secret PIN (leave blank for random)'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Secret PIN (leave blank for random)'),
+      '482910',
+    );
+    await tester.ensureVisible(find.text('Create Chat'));
+    await tester.tap(find.text('Create Chat'));
     await tester.pumpAndSettle();
 
     expect(connectedHandle, 'Alex');
     expect(connectedRoomKey, 'workshop:482910');
+    expect(connectedMode, RoomTransportMode.auto);
   });
 
   test('loadActiveRelay migrates stale ntfy.envs.net default to ntfy.sh once', () async {
@@ -933,7 +949,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       const MaterialApp(
-        home: SettingsScreen(),
+        home: SettingsScreen(initiallyExpandedAdvanced: true),
       ),
     );
     await tester.pumpAndSettle();
@@ -1103,7 +1119,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('ROOM TORRENT SWARM'), findsOneWidget);
+    expect(find.text('Shared Files'), findsOneWidget);
     expect(find.text('Seed File'), findsOneWidget);
     expect(find.text('Seed Folder'), findsOneWidget);
     expect(find.text('vacation_4k.mp4'), findsOneWidget);
@@ -1502,7 +1518,7 @@ void main() {
 
   testWidgets('SettingsScreen exposes Custom Self-Hosted ntfy Relay and Custom Swarm Trackers without RustDesk placeholders', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen(initiallyExpandedAdvanced: true)));
     await tester.pumpAndSettle();
 
     expect(find.text('Custom Self-Hosted ntfy Relay:'), findsOneWidget);
@@ -1616,37 +1632,59 @@ void main() {
     }
   });
 
-  testWidgets('ConnectionScreen combines active relay status and magnet link into Recent Rooms without duplicate Rejoin card', (WidgetTester tester) async {
+  testWidgets('ConnectionScreen shows saved conversations with previews, share invite, and tap to open', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
       ChatLogic.keyHandle: 'Userpc',
       ChatLogic.keyPin: 'pc:123456',
       ChatLogic.keyRecentPeers: ['pc:123456', 'familyline:121231'],
     });
+    await ChatLogic.saveRoomLastPreview(
+      'familyline:121231',
+      text: 'Mom: See you soon!',
+      timestamp: DateTime.now(),
+    );
 
+    String? joinedRoom;
     await tester.pumpWidget(
       MediaQuery(
         data: const MediaQueryData(size: Size(360, 740)),
         child: MaterialApp(
-          home: ConnectionScreen(onConnect: (_, __) {}),
+          home: ConnectionScreen(
+            onConnect: (_, room) => joinedRoom = room,
+          ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Rejoin'), findsNothing);
-    expect(find.text('ACTIVE RELAY & LAST ROOM'), findsOneWidget);
-    expect(find.text('[SWARM P2P + LAN | RELAY BACKUP]'), findsOneWidget);
-    expect(find.byTooltip('Copy Room Magnet Link'), findsNWidgets(2));
-    expect(find.text('Room: pc'), findsOneWidget);
-    expect(find.text('Room: familyline'), findsOneWidget);
-    expect(find.text('Join'), findsNWidgets(2));
+    expect(find.text('pc'), findsOneWidget);
+    expect(find.text('familyline'), findsOneWidget);
+    expect(find.text('Mom: See you soon!'), findsOneWidget);
+    expect(find.text('Start chat'), findsOneWidget);
+
+    await tester.tap(find.text('familyline'));
+    await tester.pumpAndSettle();
+    expect(joinedRoom, 'familyline:121231');
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('ConnectionScreen shows Room Name or Magnet hint and connects from pasted magnet URI', (WidgetTester tester) async {
+  testWidgets('ConnectionScreen joins from unified tt1 invite token and legacy magnet URI, rejecting file torrents', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     String? connectedHandle;
     String? connectedRoomKey;
+    RoomTransportMode? connectedMode;
+
+    const onionHost = 'pb5fb6boubpb5fb6boubpb5fb6boubpb5fb6boubpb5fb6boubpb5fbq.onion:8889';
+    final token = ChatLogic.encodeInviteToken(
+      'familyline:121231',
+      mode: RoomTransportMode.onion,
+      onionEndpoint: onionHost,
+    );
+    final decoded = ChatLogic.decodeInviteToken(token);
+    expect(decoded, isNotNull);
+    expect(decoded!.roomKey, 'familyline:121231');
+    expect(decoded.mode, RoomTransportMode.onion);
+    expect(decoded.onionEndpoint, onionHost);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1655,57 +1693,50 @@ void main() {
             connectedHandle = handle;
             connectedRoomKey = roomKey;
           },
+          onConnectWithMode: (handle, roomKey, mode) {
+            connectedHandle = handle;
+            connectedRoomKey = roomKey;
+            connectedMode = mode;
+          },
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Room Name or Magnet (e.g. workshop or magnet:?...)'), findsOneWidget);
-    final magnet = ChatLogic.buildMagnetUri('familyline:121231');
-    final fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'Phone1');
-    await tester.enterText(fields.at(1), magnet);
-    await tester.tap(find.text('Connect'));
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'e.g. Mom or Alex'), 'Mom');
+    await tester.ensureVisible(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'));
+    await tester.enterText(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'), token);
+    await tester.ensureVisible(find.text('Join Chat'));
+    await tester.tap(find.text('Join Chat'));
     await tester.pumpAndSettle();
 
-    expect(connectedHandle, 'Phone1');
+    expect(connectedHandle, 'Mom');
     expect(connectedRoomKey, 'familyline:121231');
+    expect(connectedMode, RoomTransportMode.onion);
+    expect(await ChatLogic.loadRoomOnionPeer('familyline:121231'), onionHost);
 
     // File/folder torrent magnets without a room secret x.tt= must NOT open a fake chat room.
     const fileMagnet =
         'magnet:?xt=urn:btih:9c2961779f649b18a329ed9fbd703c7c0d49599f&dn=test01&xl=281841&tr=wss%3A%2F%2Ftracker.openwebtorrent.com';
-    expect(ChatLogic.parseMagnetUri(fileMagnet), isNull);
+    expect(ChatLogic.decodeInviteToken(fileMagnet), isNull);
 
     connectedRoomKey = null;
-    await tester.pumpWidget(
-      MaterialApp(
-        key: UniqueKey(),
-        home: ConnectionScreen(
-          onConnect: (handle, roomKey) {
-            connectedHandle = handle;
-            connectedRoomKey = roomKey;
-          },
-        ),
-      ),
-    );
+    await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
-
-    final freshFields = find.byType(TextField);
-    await tester.enterText(freshFields.at(1), fileMagnet);
-    await tester.pump();
-    await tester.tap(find.text('Connect'));
+    await tester.enterText(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'), fileMagnet);
+    await tester.tap(find.text('Join Chat'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('"test01" (btih:9c2961779f)'), findsOneWidget);
     expect(connectedRoomKey, isNull);
 
-    // Simulate ADB char-by-char typing: mid-typing does not mutate fields; Connect unpacks the full magnet cleanly.
-    final roomMagnetWithPrefix = 'oldprefix$magnet';
-    await tester.enterText(freshFields.at(1), roomMagnetWithPrefix);
-    await tester.pump();
-    expect(tester.widget<TextField>(freshFields.at(1)).controller?.text, roomMagnetWithPrefix);
-    expect(tester.widget<TextField>(freshFields.at(2)).controller?.text, '');
-    await tester.tap(find.text('Connect'));
+    // Legacy room magnets still decode and connect cleanly.
+    final legacyMagnet = ChatLogic.buildMagnetUri('familyline:121231');
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'), legacyMagnet);
+    await tester.tap(find.text('Join Chat'));
     await tester.pumpAndSettle();
     expect(connectedRoomKey, 'familyline:121231');
   });
@@ -1902,7 +1933,7 @@ void main() {
     tester.view.physicalSize = const Size(540, 844);
     await tester.pump();
 
-    final titleRect = tester.getRect(find.text('ROOM TORRENT SWARM'));
+    final titleRect = tester.getRect(find.text('Shared Files'));
     final subtitleRect = tester.getRect(find.text('On-demand P2P files & folders shared inside the current room'));
     final seedFileRect = tester.getRect(find.text('Seed File'));
     final seedFolderRect = tester.getRect(find.text('Seed Folder'));
@@ -2239,7 +2270,10 @@ void main() {
     MaterialApp app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.theme!.scaffoldBackgroundColor, paris.backgroundColor);
 
-    await tester.tap(find.text('[SETTINGS]'));
+    await tester.tap(find.byTooltip('Settings & Profile'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Advanced Network & Relays'));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('DARK WEB ONION MODE'), findsOneWidget);
@@ -2407,7 +2441,7 @@ void main() {
     }
   });
 
-  testWidgets('ChatScreen Onion Mode exposes peer .onion controls and suppresses WebRTC', (WidgetTester tester) async {
+  testWidgets('ChatScreen Onion Mode exposes unified invite and shared files controls', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
@@ -2422,57 +2456,51 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byIcon(Icons.vpn_lock), findsOneWidget);
-    expect(find.textContaining('TOR'), findsOneWidget);
+    expect(find.byIcon(Icons.qr_code_2), findsOneWidget);
+    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+    expect(find.textContaining('Connecting privately'), findsOneWidget);
     final chatState = tester.state<ChatScreenState>(find.byType(ChatScreen));
     expect(chatState.debugConnectionStatusText, contains('🧅'));
   });
 
-  testWidgets('ConnectionScreen routes bare .onion paste into Peer .onion field in Onion Mode', (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({
-      ChatLogic.keyOnionMode: true,
-    });
-    const bareOnion = 'pb5fb6boubpb5fb6boubpb5fb6boubpb5fb6boubpb5fb6boubpb5fbq.onion:8889';
-    String? connectedKey;
-
+  testWidgets('ChatScreen sorts delayed messages chronologically by sent timestamp while keeping System bubbles on top', (WidgetTester tester) async {
+    final chatKey = GlobalKey<ChatScreenState>();
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
-        home: Scaffold(
-          body: ConnectionScreen(
-            onionMode: true,
-            onConnect: (_, key) => connectedKey = key,
-          ),
+        home: ChatScreen(
+          key: chatKey,
+          handle: 'Userpc',
+          roomPin: 'sortroom:123456',
+          enableNetwork: false,
+          onExit: () {},
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    expect(find.widgetWithText(TextField, 'Peer .onion Host (Optional — auto-found via Tor)'), findsOneWidget);
+    final now = DateTime.now();
+    await chatKey.currentState!.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'msg_newer',
+      'sender': 'power',
+      'text': 'second_sent',
+      'timestamp': now.subtract(const Duration(seconds: 10)).millisecondsSinceEpoch,
+      'client_id': 'peer_power',
+    }, source: 'lan');
+    await chatKey.currentState!.debugProcessIncomingPacket({
+      'type': 'text',
+      'msg_id': 'msg_older_delayed',
+      'sender': 'pure',
+      'text': 'first_sent',
+      'timestamp': now.subtract(const Duration(seconds: 60)).millisecondsSinceEpoch,
+      'client_id': 'peer_pure',
+    }, source: 'lan');
+    await tester.pump();
 
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Room Name or Magnet (e.g. workshop or magnet:?...)'),
-      bareOnion,
-    );
-    await tester.tap(find.text('Connect'));
-    await tester.pumpAndSettle();
-
-    expect(connectedKey, isNull);
-    expect(find.textContaining('Moved .onion host to Peer .onion field'), findsOneWidget);
-
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Room Name or Magnet (e.g. workshop or magnet:?...)'),
-      'room1',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Secret PIN (e.g. 482910 or phrase)'),
-      '121231',
-    );
-    await tester.tap(find.text('Connect'));
-    await tester.pumpAndSettle();
-
-    expect(connectedKey, 'room1:121231');
-    expect(await ChatLogic.loadRoomOnionPeer('room1:121231'), bareOnion);
+    final msgs = chatKey.currentState!.debugMessages;
+    expect(msgs.first.sender, 'System');
+    final chatTexts = msgs.where((m) => m.sender != 'System').map((m) => m.text).toList();
+    expect(chatTexts, ['first_sent', 'second_sent']);
   });
 
   testWidgets('Failed message auto-retries on Onion P2P connect and deduplicates peer count', (WidgetTester tester) async {

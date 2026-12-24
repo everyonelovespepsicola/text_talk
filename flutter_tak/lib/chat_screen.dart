@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
+import 'package:qr_flutter/qr_flutter.dart';
 import 'chat_logic.dart';
 import 'p2p_socket_engine.dart';
 import 'rtc_p2p_engine.dart';
@@ -57,6 +58,7 @@ class ChatScreen extends StatefulWidget {
   final RoomTorrentManager? torrentManager;
   final VoidCallback? onOpenTorrentsTab;
   final bool onionMode;
+  final RoomTransportMode? transportMode;
   final TorOnionEngine? torOnionEngineOverride;
 
   const ChatScreen({
@@ -72,6 +74,7 @@ class ChatScreen extends StatefulWidget {
     this.torrentManager,
     this.onOpenTorrentsTab,
     this.onionMode = false,
+    this.transportMode,
     this.torOnionEngineOverride,
   }) : super(key: key);
 
@@ -107,7 +110,46 @@ class ChatScreenState extends State<ChatScreen> {
   bool _useSwarmTrackers = true;
   String _connectionStatusText = "🧲 SEEKING SWARM PEERS";
 
-  bool get _isOnionMode => widget.onionMode && !kIsWeb;
+  bool get _isOnionMode =>
+      !kIsWeb && (widget.onionMode || widget.transportMode == RoomTransportMode.onion);
+
+  RoomTransportMode get _effectiveTransportMode {
+    if (_isOnionMode) return RoomTransportMode.onion;
+    if (widget.transportMode != null) return widget.transportMode!;
+    return _useSwarmTrackers ? RoomTransportMode.auto : RoomTransportMode.ntfy;
+  }
+
+  String get _friendlyConnectionSubtitle {
+    final peerCount = _activeLanPeerIds.isNotEmpty
+        ? _activeLanPeerIds.length
+        : (_p2pSocketEngine.isDirectConnected
+            ? _p2pSocketEngine.activePeerCount
+            : _effectiveRtcTotalPeerCount());
+    if (_isOnionMode) {
+      final tor = _torOnionEngine;
+      if (_p2pSocketEngine.isDirectConnected && peerCount > 0) {
+        return '🧅 Connected • $peerCount ${peerCount == 1 ? 'peer' : 'peers'}';
+      }
+      if (tor != null && tor.isReady) {
+        return '🧅 Ready • Waiting for others';
+      }
+      if (tor != null && tor.state == TorBootstrapState.error) {
+        return '🧅 Connection error';
+      }
+      final pct = tor?.bootstrapPercent ?? 0;
+      return pct > 0
+          ? '🧅 Connecting privately ($pct%)...'
+          : '🧅 Connecting privately...';
+    }
+    if (_p2pSocketEngine.isDirectConnected || (_rtcP2pEngine?.isConnected ?? false)) {
+      final count = peerCount > 0 ? peerCount : 1;
+      return 'Connected • $count ${count == 1 ? 'peer' : 'peers'}';
+    }
+    if (!_useSwarmTrackers) {
+      return 'Connected via cloud relay';
+    }
+    return 'Waiting for others to join...';
+  }
 
   http.Client Function()? get _activeHttpClientFactory {
     if (!_isOnionMode) return null;
@@ -635,8 +677,15 @@ class ChatScreenState extends State<ChatScreen> {
     });
     _refreshConnectionStatusText();
 
-    final ok = await tor.start(targetLocalTcpPort: _p2pSocketEngine.boundTcpPort);
+    final savedPrivateKey = await ChatLogic.loadRoomOnionPrivateKey(widget.roomPin);
+    final ok = await tor.start(
+      targetLocalTcpPort: _p2pSocketEngine.boundTcpPort,
+      savedPrivateKey: savedPrivateKey,
+    );
     if (!mounted) return;
+    if (ok && tor.lastPrivateKey != null && tor.lastPrivateKey!.trim().isNotEmpty) {
+      unawaited(ChatLogic.saveRoomOnionPrivateKey(widget.roomPin, tor.lastPrivateKey));
+    }
     final selfEndpoint = tor.localOnionEndpoint;
     if (selfEndpoint != null) {
       _knownOnionPeers.add(selfEndpoint);
@@ -875,7 +924,15 @@ class ChatScreenState extends State<ChatScreen> {
 
   Future<void> _initSwarmTrackerEngine() async {
     if (!widget.enableNetwork) return;
-    final useSwarm = await ChatLogic.loadUseSwarmTrackers();
+    final bool useSwarm;
+    if (widget.transportMode == RoomTransportMode.ntfy) {
+      useSwarm = false;
+    } else if (widget.transportMode == RoomTransportMode.swarm ||
+        widget.transportMode == RoomTransportMode.auto) {
+      useSwarm = true;
+    } else {
+      useSwarm = await ChatLogic.loadUseSwarmTrackers();
+    }
     final trackers = await ChatLogic.loadSwarmTrackers();
     if (!mounted || _rtcP2pEngine == null) return;
     _useSwarmTrackers = useSwarm;
@@ -1509,10 +1566,45 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   void _addMessage(ChatMessage message) {
+    bool insertedAtEnd = true;
     setState(() {
-      _messages.add(message);
+      if (message.sender == 'System') {
+        final firstChatIdx = _messages.indexWhere((m) => m.sender != 'System');
+        if (firstChatIdx == -1) {
+          _messages.add(message);
+        } else {
+          _messages.insert(firstChatIdx, message);
+          insertedAtEnd = false;
+        }
+      } else {
+        int insertIdx = _messages.length;
+        for (int i = 0; i < _messages.length; i++) {
+          final existing = _messages[i];
+          if (existing.sender == 'System') continue;
+          if (message.timestamp.isBefore(existing.timestamp)) {
+            insertIdx = i;
+            break;
+          }
+        }
+        insertedAtEnd = insertIdx == _messages.length;
+        _messages.insert(insertIdx, message);
+      }
     });
-    _scrollToBottom();
+    if (message.sender != 'System') {
+      final preview = message.isFile
+          ? '📎 ${message.fileName ?? 'Shared file'}'
+          : '${message.isMe ? 'You' : message.sender}: ${message.text}';
+      unawaited(
+        ChatLogic.saveRoomLastPreview(
+          widget.roomPin,
+          text: preview,
+          timestamp: message.timestamp,
+        ),
+      );
+    }
+    if (insertedAtEnd) {
+      _scrollToBottom();
+    }
   }
 
   void _scrollToBottom() {
@@ -1605,8 +1697,8 @@ class ChatScreenState extends State<ChatScreen> {
         SnackBar(
           content: Text(
             sentDirect
-                ? 'Cloud relay warning (4G peers may miss): ${ChatLogic.lastCloudSendError}'
-                : 'Send failed (${ChatLogic.lastCloudSendError})',
+                ? 'Sent directly (offline peer may receive later)'
+                : 'Still connecting — message will retry automatically.',
           ),
         ),
       );
@@ -1935,6 +2027,102 @@ class ChatScreenState extends State<ChatScreen> {
     return chosen;
   }
 
+  Future<void> _showUnifiedInviteSheet() async {
+    final token = ChatLogic.encodeInviteToken(
+      widget.roomPin,
+      mode: _effectiveTransportMode,
+      onionEndpoint: _isOnionMode ? _torOnionEngine?.localOnionEndpoint : null,
+      relayUrl: widget.relayUrl,
+    );
+    final parts = ChatLogic.splitRoomKey(widget.roomPin);
+    final roomTitle =
+        parts.roomName.isNotEmpty ? parts.roomName : ChatLogic.formatRoomDisplay(widget.roomPin);
+    final theme = Theme.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: theme.cardColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Invite to "$roomTitle"',
+                style: TextStyle(
+                  color: theme.colorScheme.secondary,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _isOnionMode
+                    ? '🧅 Private Dark Web invite — includes encryption & address'
+                    : 'Includes room encryption & connection settings in one code',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: QrImageView(
+                  data: token,
+                  version: QrVersions.auto,
+                  size: 168,
+                  backgroundColor: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: ThemeEngine.inputSurface(context),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: SelectableText(
+                  token,
+                  maxLines: 2,
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: theme.colorScheme.primary,
+                    foregroundColor: theme.colorScheme.onPrimary,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: token));
+                    Navigator.of(ctx).pop();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Invite code copied!')),
+                    );
+                  },
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: const Text('Copy Invite Code', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1944,6 +2132,10 @@ class ChatScreenState extends State<ChatScreen> {
     final cardBg = theme.cardColor;
     final inputBarBg = ThemeEngine.nestedSurface(context);
     final inputFieldBg = ThemeEngine.inputSurface(context);
+    final roomParts = ChatLogic.splitRoomKey(widget.roomPin);
+    final roomTitle = roomParts.roomName.isNotEmpty
+        ? roomParts.roomName
+        : ChatLogic.formatRoomDisplay(widget.roomPin);
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -1951,16 +2143,32 @@ class ChatScreenState extends State<ChatScreen> {
       appBar: AppBar(
         backgroundColor: cardBg,
         elevation: 1,
-        automaticallyImplyLeading: false,
+        leading: IconButton(
+          tooltip: 'Back to Chats',
+          icon: Icon(Icons.arrow_back, color: secondaryAccent),
+          onPressed: widget.onExit,
+        ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Room: ${ChatLogic.formatRoomDisplay(widget.roomPin)} | User: ${widget.handle}',
-              style: TextStyle(color: secondaryAccent, fontSize: 14, fontWeight: FontWeight.bold),
+            Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    roomTitle,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: secondaryAccent, fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (_isOnionMode) ...[
+                  const SizedBox(width: 6),
+                  const Text('🧅', style: TextStyle(fontSize: 13)),
+                ],
+              ],
             ),
             Text(
-              _connectionStatusText,
+              _friendlyConnectionSubtitle,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: _isOnionMode
                     ? (_connectionStatusText.contains("P2P") || _connectionStatusText.contains("READY")
@@ -1971,52 +2179,61 @@ class ChatScreenState extends State<ChatScreen> {
                             _connectionStatusText.contains("SWARM TRACKER"))
                         ? const Color(0xFF00FF66)
                         : const Color(0xFF4CAF50)),
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ],
         ),
         actions: [
-          if (_isOnionMode)
-            IconButton(
-              tooltip: 'Onion Peer Address',
-              icon: Icon(Icons.vpn_lock, color: secondaryAccent, size: 20),
-              onPressed: _showOnionPeerDialog,
-            ),
-          IconButton(
-            tooltip: 'Copy Room Magnet Link',
-            icon: Icon(Icons.link, color: secondaryAccent, size: 20),
-            onPressed: () {
-              final magnet = ChatLogic.buildMagnetUri(
-                widget.roomPin,
-                includeTrackers: !_isOnionMode,
-                onionEndpoint: _isOnionMode ? _torOnionEngine?.localOnionEndpoint : null,
-              );
-              Clipboard.setData(ClipboardData(text: magnet));
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    _isOnionMode
-                        ? '🧅 Copied FULL Onion Room Magnet (paste in Room Name box on other device!)'
-                        : '🧲 Room Magnet copied for ${ChatLogic.formatRoomDisplay(widget.roomPin)}!',
-                  ),
+          ListenableBuilder(
+            listenable: _torrentManager,
+            builder: (context, _) {
+              final count = _torrentManager.torrents.length;
+              return IconButton(
+                tooltip: 'Shared Files',
+                onPressed: widget.onOpenTorrentsTab,
+                icon: Badge(
+                  isLabelVisible: count > 0,
+                  label: Text('$count'),
+                  child: Icon(Icons.folder_outlined, color: secondaryAccent, size: 22),
                 ),
               );
             },
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _isOnionMode
-                    ? const Color(0xFF3E1919)
-                    : const Color(0xFFD32F2F),
-                foregroundColor: Colors.white,
+          IconButton(
+            tooltip: 'Share Invite Code',
+            icon: Icon(Icons.qr_code_2, color: secondaryAccent, size: 22),
+            onPressed: _showUnifiedInviteSheet,
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Chat Options',
+            icon: Icon(Icons.more_vert, color: secondaryAccent),
+            color: cardBg,
+            onSelected: (value) {
+              if (value == 'invite') {
+                _showUnifiedInviteSheet();
+              } else if (value == 'peer_onion') {
+                _showOnionPeerDialog();
+              } else if (value == 'leave') {
+                widget.onExit();
+              }
+            },
+            itemBuilder: (ctx) => [
+              const PopupMenuItem(
+                value: 'invite',
+                child: Text('Share Invite Code & QR', style: TextStyle(color: Colors.white)),
               ),
-              onPressed: widget.onExit,
-              child: const Text('Exit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-            ),
+              if (_isOnionMode)
+                const PopupMenuItem(
+                  value: 'peer_onion',
+                  child: Text('🧅 Connect Peer .onion Manually', style: TextStyle(color: Colors.white)),
+                ),
+              const PopupMenuItem(
+                value: 'leave',
+                child: Text('Leave Chat', style: TextStyle(color: Color(0xFFFF7043))),
+              ),
+            ],
           ),
         ],
       ),
