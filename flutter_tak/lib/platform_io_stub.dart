@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'browser_save.dart';
 
 /// Web stub for IO HttpOverrides setup.
 void setupHttpOverrides() {}
@@ -17,8 +18,9 @@ Future<bool> probeDnsLookupImpl(String host) async => false;
 /// Web stub for raw TCP reachability probe (unsupported in browsers).
 Future<bool> testTcpReachabilityImpl(String host, int port) async => false;
 
-/// Web stub for saving received files; returns a virtual path identifier.
+/// Web stub for saving received files; triggers browser Blob download and returns virtual path identifier.
 Future<String> saveFileBytesImpl(String safeFileName, Uint8List bytes) async {
+  await triggerBrowserDownload(safeFileName, bytes);
   return "web-memory://$safeFileName";
 }
 

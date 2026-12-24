@@ -476,6 +476,37 @@ class TorrentsScreen extends StatelessWidget {
                                             'Open Folder',
                                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
                                           ),
+                                        )
+                                      else if ((t.state == RoomTorrentState.completed ||
+                                              t.state == RoomTorrentState.seeding) &&
+                                          t.inMemorySeedBytes != null &&
+                                          (t.localPath == null ||
+                                              t.localPath!.isEmpty ||
+                                              t.localPath!.startsWith('web-memory://')))
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: primaryAccent,
+                                            foregroundColor: onPrimary,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          ),
+                                          onPressed: () async {
+                                            final count = await manager.saveTorrentInBrowser(t.torrentId);
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  count > 0
+                                                      ? '⬇️ Saved ${t.fileName} to browser Downloads'
+                                                      : 'Could not trigger browser download for ${t.fileName}',
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                          icon: const Icon(Icons.download, size: 15),
+                                          label: Text(
+                                            t.isFolder ? 'Save Files' : 'Save File',
+                                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
                                         ),
                                       OutlinedButton.icon(
                                         style: OutlinedButton.styleFrom(

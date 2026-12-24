@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'browser_save.dart';
 import 'chat_logic.dart';
 import 'platform_io.dart';
 
@@ -172,6 +173,7 @@ class RoomTorrentManager extends ChangeNotifier {
   final Map<String, DateTime> _lastNotifyAt = {};
   final List<String>? candidateRootsOverride;
   final bool usePersistedPaths;
+  final Future<bool> Function(String fileName, Uint8List bytes)? browserSaveOverride;
   bool _disposed = false;
 
   static const String _localPathsPrefsKey = 'tt_torrent_local_paths_v1';
@@ -184,6 +186,7 @@ class RoomTorrentManager extends ChangeNotifier {
   RoomTorrentManager({
     this.candidateRootsOverride,
     bool? usePersistedPaths,
+    this.browserSaveOverride,
   }) : usePersistedPaths = usePersistedPaths ?? (candidateRootsOverride == null);
 
   Future<void> _enqueueWrite(String torrentId, Future<void> Function() task) {
@@ -1235,6 +1238,29 @@ class RoomTorrentManager extends ChangeNotifier {
             return;
           }
         }
+      } else if (torrent.inMemoryReceiveChunks.isNotEmpty) {
+        final fullBytes = _assembleReceiveChunks(torrent);
+        for (final entry in torrent.files) {
+          if (entry.size <= 0 || entry.sha256Hex.isEmpty) continue;
+          if (entry.offset < 0 || entry.offset + entry.size > fullBytes.length) {
+            torrent.state = RoomTorrentState.error;
+            torrent.errorMessage = 'Size mismatch: ${entry.relativePath}';
+            notifyListeners();
+            return;
+          }
+          final slice = Uint8List.sublistView(fullBytes, entry.offset, entry.offset + entry.size);
+          final actual = sha256.convert(slice).toString();
+          if (actual != entry.sha256Hex) {
+            torrent.state = RoomTorrentState.error;
+            torrent.errorMessage = 'SHA-256 mismatch: ${entry.relativePath}';
+            notifyListeners();
+            return;
+          }
+        }
+        torrent.inMemorySeedBytes = fullBytes;
+        torrent.inMemoryReceiveChunks.clear();
+        torrent.localPath ??= 'web-memory://${torrent.fileName}';
+        await _triggerBrowserSaveForTorrent(torrent);
       }
     } else if (torrent.localPath != null && !torrent.localPath!.startsWith('web-memory://')) {
       final actualHash = await computeFileSha256Impl(torrent.localPath!);
@@ -1247,12 +1273,7 @@ class RoomTorrentManager extends ChangeNotifier {
         return;
       }
     } else if (torrent.inMemoryReceiveChunks.isNotEmpty) {
-      final builder = BytesBuilder(copy: false);
-      for (int i = 0; i < torrent.totalPieces; i++) {
-        final chunk = torrent.inMemoryReceiveChunks[i];
-        if (chunk != null) builder.add(chunk);
-      }
-      final fullBytes = builder.takeBytes();
+      final fullBytes = _assembleReceiveChunks(torrent);
       final actualHash = sha256.convert(fullBytes).toString();
       if (torrent.fileSha256.isNotEmpty && actualHash != torrent.fileSha256) {
         torrent.state = RoomTorrentState.error;
@@ -1262,7 +1283,14 @@ class RoomTorrentManager extends ChangeNotifier {
       }
       torrent.inMemorySeedBytes = fullBytes;
       torrent.inMemoryReceiveChunks.clear();
-      torrent.localPath = await ChatLogic.saveReceivedFileBytes(torrent.fileName, fullBytes);
+      if (torrent.localPath?.startsWith('web-memory://') == true ||
+          browserSaveOverride != null) {
+        torrent.localPath ??= 'web-memory://${torrent.fileName}';
+        await _triggerBrowserSaveForTorrent(torrent);
+      } else {
+        torrent.localPath =
+            await ChatLogic.saveReceivedFileBytes(torrent.fileName, fullBytes);
+      }
     }
 
     torrent.state = RoomTorrentState.completed;
@@ -1279,6 +1307,41 @@ class RoomTorrentManager extends ChangeNotifier {
         'client_id': _localClientId,
       });
     }
+  }
+
+  Uint8List _assembleReceiveChunks(RoomTorrent torrent) {
+    final builder = BytesBuilder(copy: false);
+    for (int i = 0; i < torrent.totalPieces; i++) {
+      final chunk = torrent.inMemoryReceiveChunks[i];
+      if (chunk != null) builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  Future<int> _triggerBrowserSaveForTorrent(RoomTorrent torrent) async {
+    final bytes = torrent.inMemorySeedBytes;
+    if (bytes == null) return 0;
+    final saver = browserSaveOverride ?? triggerBrowserDownload;
+    if (!torrent.isFolder) {
+      final ok = await saver(torrent.fileName, bytes);
+      return ok ? 1 : 0;
+    }
+    int savedCount = 0;
+    for (final entry in torrent.files) {
+      if (entry.size < 0 || entry.offset + entry.size > bytes.length) continue;
+      final slice = Uint8List.sublistView(bytes, entry.offset, entry.offset + entry.size);
+      final name = ChatLogic.sanitizeFileName(entry.relativePath.split('/').last);
+      if (name.isEmpty) continue;
+      if (await saver(name, slice)) savedCount++;
+    }
+    return savedCount;
+  }
+
+  /// Triggers browser download for an in-memory completed/seeded torrent (Web).
+  Future<int> saveTorrentInBrowser(String torrentId) async {
+    final torrent = _byId[torrentId];
+    if (torrent == null) return 0;
+    return _triggerBrowserSaveForTorrent(torrent);
   }
 
   Future<void> clearSession() async {

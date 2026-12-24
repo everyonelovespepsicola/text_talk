@@ -1916,6 +1916,78 @@ void main() {
     await manager.clearSession();
     manager.dispose();
   });
+
+  testWidgets('Web in-memory torrent completion and Save File button trigger browser download', (WidgetTester tester) async {
+    final savedDownloads = <({String name, Uint8List bytes})>[];
+    final payload = Uint8List.fromList(List<int>.generate(90 * 1024, (i) => (i * 5 + 3) & 0xFF));
+
+    final seeder = RoomTorrentManager(usePersistedPaths: false);
+    final browserPeer = RoomTorrentManager(
+      candidateRootsOverride: const [],
+      usePersistedPaths: false,
+      browserSaveOverride: (name, bytes) async {
+        savedDownloads.add((name: name, bytes: bytes));
+        return true;
+      },
+    );
+
+    seeder.bindSession(
+      roomPin: 'webroom:112233',
+      localClientId: 'pc_seeder',
+      myHandle: 'Userpc',
+      sendDirectPacket: (pkt) => browserPeer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => browserPeer.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+    browserPeer.bindSession(
+      roomPin: 'webroom:112233',
+      localClientId: 'web_client',
+      myHandle: 'WebUser',
+      sendDirectPacket: (pkt) => seeder.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+      sendControlPacket: (pkt) => seeder.handleIncomingPacket(Map<String, dynamic>.from(pkt)),
+    );
+
+    final seeded = await seeder.createLocalSeed(
+      fileName: 'web_clip.bin',
+      bytes: payload,
+    );
+    expect(seeded, isNotNull);
+
+    final webTorrent = browserPeer.getById(seeded!.torrentId)!;
+    await browserPeer.startDownload(
+      webTorrent.torrentId,
+      targetPathOverride: 'web-memory://web_clip.bin',
+    );
+    for (int i = 0; i < 40; i++) {
+      if (webTorrent.state == RoomTorrentState.completed) break;
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+
+    expect(webTorrent.state, RoomTorrentState.completed);
+    expect(savedDownloads.length, 1);
+    expect(savedDownloads.first.name, 'web_clip.bin');
+    expect(savedDownloads.first.bytes, payload);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TorrentsScreen(
+          manager: browserPeer,
+          activeRoomPin: 'webroom:112233',
+          inActiveSession: true,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Save File'), findsOneWidget);
+    await tester.tap(find.text('Save File'));
+    await tester.pump();
+    expect(savedDownloads.length, 2);
+
+    await seeder.clearSession();
+    await browserPeer.clearSession();
+    seeder.dispose();
+    browserPeer.dispose();
+  });
 }
 
 class _FakeRtcP2pEngine extends RtcP2pEngine {

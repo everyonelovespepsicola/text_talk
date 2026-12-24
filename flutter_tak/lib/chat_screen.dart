@@ -1553,7 +1553,15 @@ class ChatScreenState extends State<ChatScreen> {
                             );
                           } else if (linkedTorrent.state == RoomTorrentState.completed ||
                               linkedTorrent.state == RoomTorrentState.seeding) {
-                            if (linkedTorrent.localPath?.isNotEmpty ?? false) {
+                            if (linkedTorrent.localPath?.startsWith('web-memory://') == true ||
+                                (kIsWeb && linkedTorrent.inMemorySeedBytes != null)) {
+                              unawaited(_torrentManager.saveTorrentInBrowser(linkedTorrent.torrentId));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('⬇️ Saving ${linkedTorrent.fileName} to browser Downloads'),
+                                ),
+                              );
+                            } else if (linkedTorrent.localPath?.isNotEmpty ?? false) {
                               unawaited(ChatLogic.openFileInExplorer(linkedTorrent.localPath!));
                             } else {
                               widget.onOpenTorrentsTab?.call();
