@@ -31,6 +31,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String _swarmAllPreset = "Torrent Swarm (All wss:// Trackers - Default)";
   static const String _swarmOpenWtPreset = "Torrent Tracker: OpenWebTorrent (wss://)";
   static const String _swarmDevWtPreset = "Torrent Tracker: WebTorrent Dev (wss://)";
+  static const String _onionPreset = "Dark Web Tor Onion (.onion P2P)";
 
   String _pingStatus = "Click Ping to test relay";
   String _selectedPreset = _swarmAllPreset;
@@ -73,7 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _selectedCityTheme = themeCity;
       _useSwarmTrackers = useSwarm;
       _onionMode = widget.onionMode || onionMode;
-      _selectedNetworkMode = useSwarm ? "Swarm" : "HTTP";
+      _selectedNetworkMode = _onionMode ? "Onion" : (useSwarm ? "Swarm" : "HTTP");
       _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
@@ -84,7 +85,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (_hostController.text.isEmpty && _activeRelayName.startsWith('Custom (')) {
         _hostController.text = _activeRelayUrl;
       }
-      if (useSwarm) {
+      if (_onionMode) {
+        _selectedPreset = _onionPreset;
+      } else if (useSwarm) {
         if (trackers.length == 1 && trackers.first.contains('openwebtorrent')) {
           _selectedPreset = _swarmOpenWtPreset;
         } else if (trackers.length == 1 && trackers.first.contains('webtorrent.dev')) {
@@ -98,8 +101,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
+  Future<void> _setOnionState(bool enabled) async {
+    if (kIsWeb && enabled) return;
+    if (_onionMode == enabled) return;
+    setState(() {
+      _onionMode = enabled;
+      if (enabled) {
+        _selectedNetworkMode = "Onion";
+        _selectedPreset = _onionPreset;
+      } else if (_selectedNetworkMode == "Onion") {
+        _selectedNetworkMode = _useSwarmTrackers ? "Swarm" : "HTTP";
+        _selectedPreset = _useSwarmTrackers ? _swarmAllPreset : _activeRelayName;
+      }
+    });
+    await ChatLogic.saveOnionMode(enabled);
+    if (mounted) {
+      widget.onOnionModeChanged?.call(enabled);
+    }
+  }
+
   Future<void> _onNetworkModeChanged(String? val) async {
     if (val == null) return;
+    if (val == "Onion") {
+      await _toggleOnionMode(true);
+      return;
+    }
+    await _setOnionState(false);
+    if (!mounted) return;
     setState(() {
       _selectedNetworkMode = val;
     });
@@ -163,6 +191,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _onPresetSelected(String? val) async {
     if (val == null) return;
+    if (val == _onionPreset) {
+      await _toggleOnionMode(true);
+      return;
+    }
+    await _setOnionState(false);
+    if (!mounted) return;
     if (val == _swarmAllPreset || val == _swarmOpenWtPreset || val == _swarmDevWtPreset) {
       final trackers = val == _swarmOpenWtPreset
           ? ['wss://tracker.openwebtorrent.com']
@@ -213,7 +247,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _toggleOnionMode(bool enabled) async {
     if (kIsWeb && enabled) return;
-    setState(() => _onionMode = enabled);
+    setState(() {
+      _onionMode = enabled;
+      if (enabled) {
+        _selectedNetworkMode = "Onion";
+        _selectedPreset = _onionPreset;
+      } else {
+        _selectedNetworkMode = _useSwarmTrackers ? "Swarm" : "HTTP";
+        _selectedPreset = _useSwarmTrackers ? _swarmAllPreset : _activeRelayName;
+      }
+    });
     await ChatLogic.saveOnionMode(enabled);
     if (!mounted) return;
     widget.onOnionModeChanged?.call(enabled);
@@ -688,6 +731,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             groupValue: _selectedNetworkMode,
                             onChanged: _onNetworkModeChanged,
                           ),
+                          RadioListTile<String>(
+                            dense: true,
+                            activeColor: secondaryAccent,
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              '🧅 Dark Web Tor Onion (.onion P2P)',
+                              style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                            ),
+                            subtitle: Text(
+                              kIsWeb
+                                  ? 'Not supported in browsers (requires Windows or Android)'
+                                  : 'Tor v3 .onion sockets, blocks WebRTC/STUN leaks, enables Dark-on-Dark theme',
+                              style: const TextStyle(color: Color(0xFF8090A0), fontSize: 10),
+                            ),
+                            value: 'Onion',
+                            groupValue: _selectedNetworkMode,
+                            onChanged: kIsWeb ? null : _onNetworkModeChanged,
+                          ),
                         ],
                       ),
                     ),
@@ -718,6 +779,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           _swarmAllPreset,
                           _swarmOpenWtPreset,
                           _swarmDevWtPreset,
+                          if (!kIsWeb) _onionPreset,
                           "Public Relay (ntfy.sh)",
                           "Public Relay Envs (ntfy.envs.net)",
                           "Public Relay Europe (ntfy.de)",

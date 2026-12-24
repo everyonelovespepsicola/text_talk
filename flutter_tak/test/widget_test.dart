@@ -2260,6 +2260,16 @@ void main() {
     app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.theme!.scaffoldBackgroundColor, paris.backgroundColor);
     expect(await ChatLogic.loadOnionMode(), isFalse);
+
+    // Selecting the Dark Web radio option inside NETWORK TRANSPORT PIPELINE MODE also enables it.
+    final onionRadio = find.text('🧅 Dark Web Tor Onion (.onion P2P)');
+    await tester.ensureVisible(onionRadio);
+    await tester.tap(onionRadio);
+    await tester.pumpAndSettle();
+
+    app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.theme!.scaffoldBackgroundColor, ThemeEngine.onionStealthTheme.backgroundColor);
+    expect(await ChatLogic.loadOnionMode(), isTrue);
   });
 
   test('Room magnet encodes and parses v3 .onion endpoints cleanly', () {
