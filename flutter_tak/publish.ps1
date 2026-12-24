@@ -184,8 +184,8 @@ $BUILT_WEB_DIR = "$SCRIPT_DIR\build\web"
 $TARGET_WEB_DIR = "$BIN_OUT\texttalk-web-release"
 
 if (Test-Path $BUILT_EXE_DIR) {
-    # Stop any running text_talk_flutter.exe launched from bin/ so locked DLLs/icudtl.dat can be overwritten.
-    $runningFromBin = Get-Process -Name "text_talk_flutter" -ErrorAction SilentlyContinue | Where-Object {
+    # Stop any running text_talk_flutter.exe or bundled tor.exe launched from bin/ so locked binaries can be overwritten.
+    $runningFromBin = Get-Process -Name "text_talk_flutter", "tor" -ErrorAction SilentlyContinue | Where-Object {
         $_.Path -and $_.Path.StartsWith($BIN_OUT, [System.StringComparison]::OrdinalIgnoreCase)
     }
     foreach ($proc in $runningFromBin) {

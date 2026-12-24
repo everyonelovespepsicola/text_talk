@@ -90,6 +90,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Windows test build failed." }
 
         $targetWinDir = Join-Path $BIN_OUT "texttalk-test-windows"
+        $runningTestBin = Get-Process -Name "text_talk_flutter", "tor" -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -and $_.Path.StartsWith($targetWinDir, [System.StringComparison]::OrdinalIgnoreCase)
+        }
+        foreach ($proc in $runningTestBin) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            $proc.WaitForExit(3000) | Out-Null
+        }
         if (Test-Path $targetWinDir) { Remove-Item -Path $targetWinDir -Recurse -Force }
         New-Item -ItemType Directory -Path $targetWinDir -Force | Out-Null
         Copy-Item -Path "$builtWinDir\*" -Destination $targetWinDir -Recurse -Force
