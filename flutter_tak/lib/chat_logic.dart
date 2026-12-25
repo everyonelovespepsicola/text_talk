@@ -17,7 +17,6 @@ enum NetworkEnvironment {
 }
 
 enum RoomTransportMode {
-  auto,
   swarm,
   ntfy,
   onion,
@@ -28,8 +27,6 @@ extension RoomTransportModeX on RoomTransportMode {
 
   String get label {
     switch (this) {
-      case RoomTransportMode.auto:
-        return 'Auto / Fast (Recommended)';
       case RoomTransportMode.swarm:
         return 'Torrent Swarm';
       case RoomTransportMode.ntfy:
@@ -41,12 +38,10 @@ extension RoomTransportModeX on RoomTransportMode {
 
   String get shortLabel {
     switch (this) {
-      case RoomTransportMode.auto:
-        return 'Auto';
       case RoomTransportMode.swarm:
-        return 'Swarm';
+        return 'Torrent';
       case RoomTransportMode.ntfy:
-        return 'Cloud';
+        return 'ntfy';
       case RoomTransportMode.onion:
         return 'Dark Web';
     }
@@ -54,6 +49,7 @@ extension RoomTransportModeX on RoomTransportMode {
 
   static RoomTransportMode? fromWire(String? raw) {
     final clean = (raw ?? '').trim().toLowerCase();
+    if (clean == 'auto') return RoomTransportMode.swarm;
     for (final mode in RoomTransportMode.values) {
       if (mode.name == clean) return mode;
     }
@@ -595,7 +591,7 @@ class ChatLogic {
     final key = '$_keyRoomTransportPrefix${getTopicHash(roomKey)}';
     final mode = RoomTransportModeX.fromWire(prefs.getString(key));
     if (kIsWeb && mode == RoomTransportMode.onion) {
-      return RoomTransportMode.auto;
+      return RoomTransportMode.swarm;
     }
     return mode;
   }
@@ -605,7 +601,41 @@ class ChatLogic {
     if (perRoom != null) return perRoom;
     if (!kIsWeb && await loadOnionMode()) return RoomTransportMode.onion;
     final useSwarm = await loadUseSwarmTrackers();
-    return useSwarm ? RoomTransportMode.auto : RoomTransportMode.ntfy;
+    return useSwarm ? RoomTransportMode.swarm : RoomTransportMode.ntfy;
+  }
+
+  /// Updates an existing saved room's key and/or transport mode, migrating room metadata when the key changes.
+  static Future<void> updateRecentRoom({
+    required String oldRoomKey,
+    required String newRoomKey,
+    required RoomTransportMode mode,
+  }) async {
+    final cleanOld = oldRoomKey.trim();
+    final cleanNew = newRoomKey.trim();
+    if (cleanNew.isEmpty) return;
+    if (cleanOld.isNotEmpty && cleanOld != cleanNew) {
+      final oldOnionPeer = await loadRoomOnionPeer(cleanOld);
+      final oldOnionPriv = await loadRoomOnionPrivateKey(cleanOld);
+      final oldPreview = await loadRoomLastPreview(cleanOld);
+      await deleteRecentPeer(cleanOld);
+      await saveRecentPeer(cleanNew);
+      if (oldOnionPeer != null) {
+        await saveRoomOnionPeer(cleanNew, oldOnionPeer);
+      }
+      if (oldOnionPriv != null) {
+        await saveRoomOnionPrivateKey(cleanNew, oldOnionPriv);
+      }
+      if (oldPreview != null && oldPreview.text.isNotEmpty) {
+        await saveRoomLastPreview(
+          cleanNew,
+          text: oldPreview.text,
+          timestamp: oldPreview.timestamp,
+        );
+      }
+    } else {
+      await saveRecentPeer(cleanNew);
+    }
+    await saveRoomTransportMode(cleanNew, mode);
   }
 
   static Future<void> saveRoomLastPreview(

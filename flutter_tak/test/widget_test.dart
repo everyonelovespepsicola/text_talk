@@ -739,15 +739,18 @@ void main() {
     await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
 
+    expect(find.text('Auto / Fast (Recommended)'), findsNothing);
+    expect(find.text('Torrent Swarm'), findsOneWidget);
+
     await tester.enterText(find.widgetWithText(TextField, 'e.g. Mom or Alex'), 'Alex');
     await tester.enterText(find.widgetWithText(TextField, 'Chat Name (e.g. Family Chat)'), 'workshop');
-    await tester.tap(find.text('Use custom secret PIN (optional)'));
+    await tester.tap(find.text('Use custom secret passkey (optional)'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(
-      find.widgetWithText(TextField, 'Secret PIN (leave blank for random)'),
+      find.widgetWithText(TextField, 'Secret passkey (leave blank for random)'),
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'Secret PIN (leave blank for random)'),
+      find.widgetWithText(TextField, 'Secret passkey (leave blank for random)'),
       '482910',
     );
     await tester.ensureVisible(find.text('Create Chat'));
@@ -756,7 +759,7 @@ void main() {
 
     expect(connectedHandle, 'Alex');
     expect(connectedRoomKey, 'workshop:482910');
-    expect(connectedMode, RoomTransportMode.auto);
+    expect(connectedMode, RoomTransportMode.swarm);
   });
 
   test('loadActiveRelay migrates stale ntfy.envs.net default to ntfy.sh once', () async {
@@ -1706,10 +1709,14 @@ void main() {
     await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'e.g. Mom or Alex'), 'Mom');
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'), token);
-    await tester.ensureVisible(find.text('Join Chat'));
-    await tester.tap(find.text('Join Chat'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Join Chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Join Chat'));
     await tester.pumpAndSettle();
 
     expect(connectedHandle, 'Mom');
@@ -1726,7 +1733,10 @@ void main() {
     await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'), fileMagnet);
-    await tester.tap(find.text('Join Chat'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Join Chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Join Chat'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(connectedRoomKey, isNull);
@@ -1736,7 +1746,10 @@ void main() {
     await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'Paste invite code (tt1:...)'), legacyMagnet);
-    await tester.tap(find.text('Join Chat'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Join Chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Join Chat'));
     await tester.pumpAndSettle();
     expect(connectedRoomKey, 'familyline:121231');
   });
@@ -2656,7 +2669,7 @@ void main() {
     expect(find.text('You'), findsOneWidget);
   });
 
-  testWidgets('MainTabShell respects Auto / Fast room mode even when global onionMode is saved true', (WidgetTester tester) async {
+  testWidgets('MainTabShell respects Torrent Swarm room mode even when global onionMode is saved true', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
       'tor_onion_mode': true,
       'user_name': 'Mom',
@@ -2681,9 +2694,9 @@ void main() {
     await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
 
-    final autoChip = find.text('Auto / Fast (Recommended)');
-    await tester.ensureVisible(autoChip);
-    await tester.tap(autoChip);
+    final swarmChip = find.text('Torrent Swarm');
+    await tester.ensureVisible(swarmChip);
+    await tester.tap(swarmChip);
     await tester.pumpAndSettle();
 
     final nameFields = find.byType(TextField);
@@ -2702,6 +2715,65 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('ConnectionScreen shows network badges, supports Edit Chat menu, and joins by room name + secret passkey', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      'user_name': 'Mom',
+    });
+    await ChatLogic.saveRecentPeer('kitchen:556677');
+    await ChatLogic.saveRoomTransportMode('kitchen:556677', RoomTransportMode.ntfy);
+
+    String? connectedRoomKey;
+    RoomTransportMode? connectedMode;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectionScreen(
+          onConnect: (h, k) => connectedRoomKey = k,
+          onConnectWithMode: (h, k, m) {
+            connectedRoomKey = k;
+            connectedMode = m;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Room row shows its network badge cleanly.
+    expect(find.text('kitchen'), findsOneWidget);
+    expect(find.text('☁️ ntfy'), findsOneWidget);
+
+    // Open hamburger/more menu -> Edit Chat -> switch network to Dark Web and rename.
+    await tester.tap(find.byTooltip('Chat options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit Chat'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.widgetWithText(TextField, 'Chat Name'), 'vault');
+    await tester.enterText(find.widgetWithText(TextField, 'Secret Passkey'), '990011');
+    await tester.tap(find.text('🧅 Dark Web'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save Changes'));
+    await tester.tap(find.text('Save Changes'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('vault'), findsOneWidget);
+    expect(find.text('🧅 Dark Web'), findsOneWidget);
+    expect(await ChatLogic.loadRoomTransportMode('vault:990011'), RoomTransportMode.onion);
+
+    // Start chat -> Join Existing Chat with Room Name + Secret Passkey (defaults to Torrent).
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Room name'), 'porch');
+    await tester.enterText(find.widgetWithText(TextField, 'Secret passkey'), '135790');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Join Chat'));
+    await tester.tap(find.text('Join Chat'));
+    await tester.pumpAndSettle();
+
+    expect(connectedRoomKey, 'porch:135790');
+    expect(connectedMode, RoomTransportMode.swarm);
   });
 
   testWidgets('ChatScreen compose TextField does not apply NotoColorEmoji fallback on Android', (WidgetTester tester) async {

@@ -132,7 +132,7 @@ class _MainTabShellState extends State<MainTabShell> {
   _AppView _view = _AppView.home;
   String _activeHandle = "";
   String _activeRoomPin = "";
-  RoomTransportMode _activeRoomMode = RoomTransportMode.auto;
+  RoomTransportMode _activeRoomMode = RoomTransportMode.swarm;
   bool _inActiveChatSession = false;
   String _activeRelayUrl = ChatLogic.defaultRelay;
 

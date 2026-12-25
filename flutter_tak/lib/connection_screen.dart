@@ -55,7 +55,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   String _savedHandle = 'User';
   String _searchQuery = '';
   bool _showSearch = false;
-  RoomTransportMode _defaultMode = RoomTransportMode.auto;
+  RoomTransportMode _defaultMode = RoomTransportMode.swarm;
 
   bool get _supportsCameraQr =>
       !kIsWeb &&
@@ -83,12 +83,10 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final configFuture = ChatLogic.loadUserConfig();
     final peersFuture = ChatLogic.loadRecentPeers();
     final useSwarmFuture = ChatLogic.loadUseSwarmTrackers();
-    final onionFuture = ChatLogic.loadOnionMode();
 
     final savedConfig = await configFuture;
     final peers = await peersFuture;
     final useSwarm = await useSwarmFuture;
-    final globalOnion = widget.onionMode || await onionFuture;
 
     final items = <_ConversationItem>[];
     for (final peer in peers) {
@@ -100,17 +98,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       final displayName = parts.roomName.isNotEmpty
           ? parts.roomName
           : 'Chat ${parts.pin}';
+      final fallbackPreview = switch (mode) {
+        RoomTransportMode.onion => 'Private Dark Web encrypted chat',
+        RoomTransportMode.ntfy => 'Cloud relay encrypted chat',
+        RoomTransportMode.swarm => 'Torrent P2P encrypted chat',
+      };
       items.add(
         _ConversationItem(
           roomKey: rawKey,
           displayName: displayName,
           pin: parts.pin,
           mode: mode,
-          previewText: preview?.text.isNotEmpty == true
-              ? preview!.text
-              : (mode == RoomTransportMode.onion
-                  ? '🧅 Dark Web private chat'
-                  : 'Tap to open encrypted chat'),
+          previewText: preview?.text.isNotEmpty == true ? preview!.text : fallbackPreview,
           timestamp: preview?.timestamp,
           unreadCount: preview?.unreadCount ?? 0,
         ),
@@ -126,9 +125,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     setState(() {
       _savedHandle = handle.isEmpty ? 'User' : handle;
       _conversations = items;
-      _defaultMode = globalOnion
-          ? RoomTransportMode.onion
-          : (useSwarm ? RoomTransportMode.auto : RoomTransportMode.ntfy);
+      _defaultMode = useSwarm ? RoomTransportMode.swarm : RoomTransportMode.ntfy;
     });
   }
 
@@ -369,6 +366,88 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           _handleController.text = handle;
           await _connectToRoom(handle, roomKey, mode);
         },
+      ),
+    );
+  }
+
+  Future<void> _openEditRoomSheet(_ConversationItem item) async {
+    final existingPeer = await ChatLogic.loadRoomOnionPeer(item.roomKey);
+    if (!mounted) return;
+    final parts = ChatLogic.splitRoomKey(item.roomKey);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).cardColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => _EditChatSheet(
+        item: item,
+        initialRoomName: parts.roomName.isNotEmpty ? parts.roomName : item.displayName,
+        initialPin: parts.pin,
+        initialOnionPeer: existingPeer ?? '',
+        onSave: (newRoomKey, newMode, onionPeer) async {
+          await ChatLogic.updateRecentRoom(
+            oldRoomKey: item.roomKey,
+            newRoomKey: newRoomKey,
+            mode: newMode,
+          );
+          if (newMode == RoomTransportMode.onion) {
+            await ChatLogic.saveRoomOnionPeer(
+              newRoomKey,
+              onionPeer.trim().isEmpty ? null : onionPeer.trim(),
+            );
+          }
+          await refreshSavedData();
+          if (mounted) {
+            final updatedParts = ChatLogic.splitRoomKey(newRoomKey);
+            final updatedLabel = updatedParts.roomName.isNotEmpty
+                ? updatedParts.roomName
+                : updatedParts.pin;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Updated "$updatedLabel" (${newMode.shortLabel})')),
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _buildNetworkBadge(RoomTransportMode mode) {
+    final (String label, Color bg, Color border, Color fg) = switch (mode) {
+      RoomTransportMode.swarm => (
+          '🧲 Torrent',
+          const Color(0xFF132634),
+          const Color(0xFF284B66),
+          const Color(0xFF81D4FA),
+        ),
+      RoomTransportMode.ntfy => (
+          '☁️ ntfy',
+          const Color(0xFF1E2038),
+          const Color(0xFF3E426B),
+          const Color(0xFFB39DDB),
+        ),
+      RoomTransportMode.onion => (
+          '🧅 Dark Web',
+          const Color(0xFF1C1824),
+          const Color(0xFF473D5C),
+          const Color(0xFFD0C4EC),
+        ),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: border, width: 0.8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: fg,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }
@@ -645,6 +724,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                   const SizedBox(height: 3),
                                   Row(
                                     children: [
+                                      _buildNetworkBadge(item.mode),
+                                      const SizedBox(width: 6),
                                       Expanded(
                                         child: Text(
                                           item.previewText,
@@ -692,13 +773,19 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                               icon: const Icon(Icons.more_vert, color: Color(0xFF708090), size: 20),
                               color: inputBg,
                               onSelected: (action) {
-                                if (action == 'share') {
+                                if (action == 'edit') {
+                                  _openEditRoomSheet(item);
+                                } else if (action == 'share') {
                                   _showInviteSheet(item);
                                 } else if (action == 'delete') {
                                   _confirmDeletePeer(item);
                                 }
                               },
                               itemBuilder: (ctx) => const [
+                                PopupMenuItem(
+                                  value: 'edit',
+                                  child: Text('Edit Chat', style: TextStyle(color: Colors.white)),
+                                ),
                                 PopupMenuItem(
                                   value: 'share',
                                   child: Text('Share Invite Code', style: TextStyle(color: Colors.white)),
@@ -754,8 +841,11 @@ class _StartChatSheet extends StatefulWidget {
 class _StartChatSheetState extends State<_StartChatSheet> {
   late final TextEditingController _nameCtrl;
   final TextEditingController _inviteCtrl = TextEditingController();
+  final TextEditingController _joinRoomCtrl = TextEditingController();
+  final TextEditingController _joinPinCtrl = TextEditingController();
   final TextEditingController _newChatNameCtrl = TextEditingController();
   final TextEditingController _manualPinCtrl = TextEditingController();
+  late RoomTransportMode _joinMode;
   late RoomTransportMode _selectedMode;
   bool _showManualPin = false;
 
@@ -763,6 +853,7 @@ class _StartChatSheetState extends State<_StartChatSheet> {
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.initialName);
+    _joinMode = widget.defaultMode;
     _selectedMode = widget.defaultMode;
   }
 
@@ -770,6 +861,8 @@ class _StartChatSheetState extends State<_StartChatSheet> {
   void dispose() {
     _nameCtrl.dispose();
     _inviteCtrl.dispose();
+    _joinRoomCtrl.dispose();
+    _joinPinCtrl.dispose();
     _newChatNameCtrl.dispose();
     _manualPinCtrl.dispose();
     super.dispose();
@@ -829,7 +922,7 @@ class _StartChatSheetState extends State<_StartChatSheet> {
             ),
             const SizedBox(height: 16),
             Text(
-              'JOIN WITH INVITE CODE',
+              'JOIN EXISTING CHAT',
               style: TextStyle(
                 color: secondaryAccent,
                 fontSize: 11,
@@ -839,6 +932,7 @@ class _StartChatSheetState extends State<_StartChatSheet> {
             const SizedBox(height: 6),
             TextField(
               controller: _inviteCtrl,
+              onChanged: (_) => setState(() {}),
               style: const TextStyle(color: Colors.white, fontSize: 13),
               decoration: InputDecoration(
                 hintText: 'Paste invite code (tt1:...)',
@@ -860,7 +954,9 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                         final clip = await Clipboard.getData(Clipboard.kTextPlain);
                         final raw = (clip?.text ?? '').trim();
                         if (raw.isNotEmpty) {
-                          _inviteCtrl.text = raw;
+                          setState(() {
+                            _inviteCtrl.text = raw;
+                          });
                         }
                       },
                     ),
@@ -871,7 +967,9 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                         onPressed: () async {
                           final scanned = await widget.onScanQr();
                           if (scanned != null && scanned.isNotEmpty) {
-                            _inviteCtrl.text = scanned;
+                            setState(() {
+                              _inviteCtrl.text = scanned;
+                            });
                           }
                         },
                       ),
@@ -879,6 +977,83 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                 ),
               ),
             ),
+            const SizedBox(height: 8),
+            const Text(
+              'Or enter Room Name & Secret Passkey:',
+              style: TextStyle(color: Color(0xFF90A0B0), fontSize: 11),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _joinRoomCtrl,
+                    onChanged: (_) => setState(() {}),
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: 'Room name',
+                      hintStyle: const TextStyle(color: Color(0xFF506070)),
+                      filled: true,
+                      fillColor: inputBg,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _joinPinCtrl,
+                    onChanged: (_) => setState(() {}),
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: 'Secret passkey',
+                      hintStyle: const TextStyle(color: Color(0xFF506070)),
+                      filled: true,
+                      fillColor: inputBg,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_inviteCtrl.text.trim().isEmpty &&
+                (_joinRoomCtrl.text.trim().isNotEmpty || _joinPinCtrl.text.trim().isNotEmpty)) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final mode in RoomTransportMode.values)
+                    if (!kIsWeb || mode != RoomTransportMode.onion)
+                      ChoiceChip(
+                        label: Text(
+                          mode == RoomTransportMode.onion ? '🧅 ${mode.shortLabel}' : mode.label,
+                          style: TextStyle(
+                            color: _joinMode == mode ? onPrimary : Colors.white,
+                            fontSize: 11,
+                            fontWeight: _joinMode == mode ? FontWeight.bold : FontWeight.normal,
+                          ),
+                        ),
+                        selected: _joinMode == mode,
+                        selectedColor: primaryAccent,
+                        backgroundColor: inputBg,
+                        onSelected: (_) {
+                          setState(() {
+                            _joinMode = mode;
+                          });
+                        },
+                      ),
+                ],
+              ),
+            ],
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
@@ -890,13 +1065,33 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () async {
-                  final raw = _inviteCtrl.text.trim();
-                  if (raw.isEmpty) return;
+                  final rawInvite = _inviteCtrl.text.trim();
                   final handle = _nameCtrl.text.trim().isEmpty
                       ? widget.savedHandle
                       : _nameCtrl.text.trim();
+                  if (rawInvite.isNotEmpty) {
+                    Navigator.of(context).pop();
+                    await widget.onJoinInvite(handle, rawInvite);
+                    return;
+                  }
+                  final joinRoom = _joinRoomCtrl.text.trim();
+                  final joinPin = _joinPinCtrl.text.trim();
+                  if (joinRoom.isEmpty && joinPin.isEmpty) return;
+                  if (joinPin.isEmpty) {
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text('Enter the secret passkey for this room.'),
+                        ),
+                      );
+                    return;
+                  }
+                  final roomKey = joinRoom.isEmpty
+                      ? joinPin
+                      : ChatLogic.composeRoomKey(joinRoom, joinPin);
                   Navigator.of(context).pop();
-                  await widget.onJoinInvite(handle, raw);
+                  await widget.onCreateChat(handle, roomKey, _joinMode);
                 },
                 child: const Text('Join Chat', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
@@ -979,7 +1174,9 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                 style: TextButton.styleFrom(padding: EdgeInsets.zero),
                 onPressed: () => setState(() => _showManualPin = !_showManualPin),
                 child: Text(
-                  _showManualPin ? 'Hide custom secret PIN' : 'Use custom secret PIN (optional)',
+                  _showManualPin
+                      ? 'Hide custom secret passkey'
+                      : 'Use custom secret passkey (optional)',
                   style: const TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                 ),
               ),
@@ -989,7 +1186,7 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                 controller: _manualPinCtrl,
                 style: const TextStyle(color: Colors.white, fontSize: 13),
                 decoration: InputDecoration(
-                  hintText: 'Secret PIN (leave blank for random)',
+                  hintText: 'Secret passkey (leave blank for random)',
                   hintStyle: const TextStyle(color: Color(0xFF506070)),
                   filled: true,
                   fillColor: inputBg,
@@ -1027,6 +1224,201 @@ class _StartChatSheetState extends State<_StartChatSheet> {
                   await widget.onCreateChat(handle, roomKey, _selectedMode);
                 },
                 child: const Text('Create Chat', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EditChatSheet extends StatefulWidget {
+  final _ConversationItem item;
+  final String initialRoomName;
+  final String initialPin;
+  final String initialOnionPeer;
+  final Future<void> Function(
+    String newRoomKey,
+    RoomTransportMode newMode,
+    String onionPeer,
+  ) onSave;
+
+  const _EditChatSheet({
+    required this.item,
+    required this.initialRoomName,
+    required this.initialPin,
+    required this.initialOnionPeer,
+    required this.onSave,
+  });
+
+  @override
+  State<_EditChatSheet> createState() => _EditChatSheetState();
+}
+
+class _EditChatSheetState extends State<_EditChatSheet> {
+  late final TextEditingController _roomNameCtrl;
+  late final TextEditingController _pinCtrl;
+  late final TextEditingController _onionCtrl;
+  late RoomTransportMode _selectedMode;
+
+  @override
+  void initState() {
+    super.initState();
+    _roomNameCtrl = TextEditingController(text: widget.initialRoomName);
+    _pinCtrl = TextEditingController(text: widget.initialPin);
+    _onionCtrl = TextEditingController(text: widget.initialOnionPeer);
+    _selectedMode = widget.item.mode;
+  }
+
+  @override
+  void dispose() {
+    _roomNameCtrl.dispose();
+    _pinCtrl.dispose();
+    _onionCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryAccent = theme.colorScheme.primary;
+    final secondaryAccent = theme.colorScheme.secondary;
+    final onPrimary = theme.colorScheme.onPrimary;
+    final inputBg = ThemeEngine.inputSurface(context);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(18, 16, 18, 18 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Edit "${widget.item.displayName}"',
+                    style: TextStyle(
+                      color: secondaryAccent,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, color: Color(0xFF90A0B0)),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _roomNameCtrl,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+              decoration: InputDecoration(
+                labelText: 'Chat Name',
+                labelStyle: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+                filled: true,
+                fillColor: inputBg,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _pinCtrl,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+              decoration: InputDecoration(
+                labelText: 'Secret Passkey',
+                labelStyle: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+                filled: true,
+                fillColor: inputBg,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Network:',
+              style: TextStyle(color: Color(0xFF90A0B0), fontSize: 11, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final mode in RoomTransportMode.values)
+                  if (!kIsWeb || mode != RoomTransportMode.onion)
+                    ChoiceChip(
+                      label: Text(
+                        mode == RoomTransportMode.onion ? '🧅 ${mode.shortLabel}' : mode.label,
+                        style: TextStyle(
+                          color: _selectedMode == mode ? onPrimary : Colors.white,
+                          fontSize: 11,
+                          fontWeight: _selectedMode == mode ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                      selected: _selectedMode == mode,
+                      selectedColor: primaryAccent,
+                      backgroundColor: inputBg,
+                      onSelected: (_) {
+                        setState(() {
+                          _selectedMode = mode;
+                        });
+                      },
+                    ),
+              ],
+            ),
+            if (_selectedMode == RoomTransportMode.onion) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: _onionCtrl,
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+                decoration: InputDecoration(
+                  labelText: 'Peer .onion Address (optional)',
+                  labelStyle: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+                  hintText: 'abcd...onion:8889',
+                  hintStyle: const TextStyle(color: Color(0xFF506070)),
+                  filled: true,
+                  fillColor: inputBg,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryAccent,
+                  foregroundColor: onPrimary,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () async {
+                  final nextPin = _pinCtrl.text.trim().isEmpty
+                      ? widget.initialPin
+                      : _pinCtrl.text.trim();
+                  final nextName = _roomNameCtrl.text.trim();
+                  final newKey = nextName.isEmpty
+                      ? nextPin
+                      : ChatLogic.composeRoomKey(nextName, nextPin);
+                  Navigator.of(context).pop();
+                  await widget.onSave(newKey, _selectedMode, _onionCtrl.text.trim());
+                },
+                child: const Text('Save Changes', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ),
           ],

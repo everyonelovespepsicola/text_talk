@@ -120,7 +120,7 @@ class ChatScreenState extends State<ChatScreen> {
   RoomTransportMode get _effectiveTransportMode {
     if (_isOnionMode) return RoomTransportMode.onion;
     if (widget.transportMode != null) return widget.transportMode!;
-    return _useSwarmTrackers ? RoomTransportMode.auto : RoomTransportMode.ntfy;
+    return _useSwarmTrackers ? RoomTransportMode.swarm : RoomTransportMode.ntfy;
   }
 
   String get _friendlyConnectionSubtitle {
@@ -930,8 +930,7 @@ class ChatScreenState extends State<ChatScreen> {
     final bool useSwarm;
     if (widget.transportMode == RoomTransportMode.ntfy) {
       useSwarm = false;
-    } else if (widget.transportMode == RoomTransportMode.swarm ||
-        widget.transportMode == RoomTransportMode.auto) {
+    } else if (widget.transportMode == RoomTransportMode.swarm) {
       useSwarm = true;
     } else {
       useSwarm = await ChatLogic.loadUseSwarmTrackers();
