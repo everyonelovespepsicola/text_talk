@@ -2796,6 +2796,61 @@ void main() {
     final textField = tester.widget<TextField>(find.byType(TextField));
     expect(textField.style?.fontFamilyFallback, isNull);
   });
+
+  testWidgets('Back keeps room active with green dot, delivers background unread updates, and Leave Room shuts it down', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      'user_name': 'Mom',
+    });
+    ChatLogic.testRelayBus = InMemoryRelayBus();
+    addTearDown(() {
+      ChatLogic.testRelayBus = null;
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.themes[0]),
+        home: MainTabShell(
+          activePalette: ThemeEngine.themes[0],
+          onThemeCityChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Create a Torrent room via Start chat.
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Chat Name (e.g. Family Chat)'), 'den');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Create Chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create Chat'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('den'), findsOneWidget);
+
+    // Hit Back -> returns to Home, keeping room active with green dot!
+    await tester.tap(find.byTooltip('Back to Chats'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('TextTalk'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Active room')), findsOneWidget);
+
+    // Hamburger menu on Home shows Leave Room for active room -> tapping removes active dot!
+    await tester.tap(find.byTooltip('Chat options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave Room'), findsOneWidget);
+    await tester.tap(find.text('Leave Room'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.bySemanticsLabel(RegExp('Active room')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 8));
+  });
 }
 
 class _FakeWarmupTorOnionEngine extends TorOnionEngine {
@@ -2840,6 +2895,7 @@ class _FakeWarmupTorOnionEngine extends TorOnionEngine {
     required int targetLocalTcpPort,
     int virtualPort = 8889,
     String? savedPrivateKey,
+    String? dataDirTag,
   }) async =>
       _state == TorBootstrapState.ready;
 

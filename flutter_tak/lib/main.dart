@@ -122,23 +122,43 @@ class MainTabShell extends StatefulWidget {
   State<MainTabShell> createState() => _MainTabShellState();
 }
 
+class _ActiveChatSession {
+  final String handle;
+  final String roomPin;
+  final RoomTransportMode mode;
+  final String relayUrl;
+  final RoomTorrentManager torrentManager = RoomTorrentManager();
+  final GlobalKey<ChatScreenState> chatKey = GlobalKey<ChatScreenState>();
+
+  _ActiveChatSession({
+    required this.handle,
+    required this.roomPin,
+    required this.mode,
+    required this.relayUrl,
+  });
+}
+
 class _MainTabShellState extends State<MainTabShell> {
   final GlobalKey<State<ConnectionScreen>> _connectionKey = GlobalKey();
-  final GlobalKey<ChatScreenState> _chatKey = GlobalKey();
-  final RoomTorrentManager _torrentManager = RoomTorrentManager();
+  final RoomTorrentManager _idleTorrentManager = RoomTorrentManager();
+  final Map<String, _ActiveChatSession> _activeSessions = {};
 
   _AppView _view = _AppView.home;
-  String _activeHandle = "";
-  String _activeRoomPin = "";
-  RoomTransportMode _activeRoomMode = RoomTransportMode.swarm;
-  bool _inActiveChatSession = false;
-  String _activeRelayUrl = ChatLogic.defaultRelay;
+  String? _currentRoomKey;
 
   @override
   void dispose() {
-    _torrentManager.dispose();
+    for (final session in _activeSessions.values) {
+      unawaited(session.torrentManager.clearSession());
+      session.torrentManager.dispose();
+    }
+    _activeSessions.clear();
+    _idleTorrentManager.dispose();
     super.dispose();
   }
+
+  _ActiveChatSession? get _currentSession =>
+      _currentRoomKey == null ? null : _activeSessions[_currentRoomKey];
 
   Future<void> _startChatSession(
     String handle,
@@ -148,27 +168,72 @@ class _MainTabShellState extends State<MainTabShell> {
     final activeRelay = await ChatLogic.loadActiveRelay();
     final mode = explicitMode ?? await ChatLogic.resolveEffectiveRoomMode(pin);
     if (!mounted) return;
-    if (_activeRoomPin != pin) {
-      await _torrentManager.clearSession();
+    final relayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
+
+    final existing = _activeSessions[pin];
+    if (existing != null &&
+        existing.handle == handle &&
+        existing.mode == mode &&
+        existing.relayUrl == relayUrl) {
+      await ChatLogic.clearRoomUnread(pin);
+      if (!mounted) return;
+      setState(() {
+        _currentRoomKey = pin;
+        _view = _AppView.chat;
+      });
+      widget.onActiveRoomOnionChanged?.call(mode == RoomTransportMode.onion);
+      dynamic state = _connectionKey.currentState;
+      state?.refreshSavedData();
+      return;
+    }
+
+    if (existing != null) {
+      _activeSessions.remove(pin);
+      await existing.torrentManager.clearSession();
+      existing.torrentManager.dispose();
       if (!mounted) return;
     }
+
+    _activeSessions[pin] = _ActiveChatSession(
+      handle: handle,
+      roomPin: pin,
+      mode: mode,
+      relayUrl: relayUrl,
+    );
     setState(() {
-      _activeHandle = handle;
-      _activeRoomPin = pin;
-      _activeRoomMode = mode;
-      _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
-      _inActiveChatSession = true;
+      _currentRoomKey = pin;
       _view = _AppView.chat;
     });
     widget.onActiveRoomOnionChanged?.call(mode == RoomTransportMode.onion);
   }
 
-  void _exitChatSession() {
-    unawaited(_torrentManager.clearSession());
+  void _minimizeChatSession() {
     widget.onActiveRoomOnionChanged?.call(null);
     setState(() {
-      _inActiveChatSession = false;
       _view = _AppView.home;
+    });
+    dynamic state = _connectionKey.currentState;
+    state?.refreshSavedData();
+  }
+
+  Future<void> _leaveChatSession(String roomKey) async {
+    final session = _activeSessions.remove(roomKey);
+    if (session != null) {
+      await session.torrentManager.clearSession();
+      session.torrentManager.dispose();
+    }
+    if (!mounted) return;
+    final wasCurrent = _currentRoomKey == roomKey;
+    if (wasCurrent) {
+      widget.onActiveRoomOnionChanged?.call(null);
+    }
+    setState(() {
+      if (wasCurrent) {
+        _currentRoomKey = null;
+        if (_view == _AppView.chat || _view == _AppView.files) {
+          _view = _AppView.home;
+        }
+      }
     });
     dynamic state = _connectionKey.currentState;
     state?.refreshSavedData();
@@ -178,7 +243,7 @@ class _MainTabShellState extends State<MainTabShell> {
     if (_view == _AppView.files) {
       setState(() => _view = _AppView.chat);
     } else if (_view == _AppView.chat) {
-      _exitChatSession();
+      _minimizeChatSession();
     } else if (_view == _AppView.settings || _view == _AppView.test) {
       setState(() => _view = _AppView.home);
       dynamic state = _connectionKey.currentState;
@@ -188,10 +253,16 @@ class _MainTabShellState extends State<MainTabShell> {
 
   @override
   Widget build(BuildContext context) {
+    final sessions = _activeSessions.values.toList();
+    final activeSessionIdx = _currentRoomKey == null
+        ? -1
+        : sessions.indexWhere((s) => s.roomPin == _currentRoomKey);
+    final currentSession =
+        activeSessionIdx >= 0 ? sessions[activeSessionIdx] : null;
     final stackIndex = switch (_view) {
       _AppView.home => 0,
-      _AppView.chat => _inActiveChatSession ? 1 : 0,
-      _AppView.files => 2,
+      _AppView.chat => currentSession != null ? 1 : 0,
+      _AppView.files => currentSession != null ? 2 : 0,
       _AppView.settings => 3,
       _AppView.test => kTextTalkTestMode ? 4 : 0,
     };
@@ -209,6 +280,8 @@ class _MainTabShellState extends State<MainTabShell> {
           ConnectionScreen(
             key: _connectionKey,
             onionMode: widget.onionMode,
+            activeRoomKeys: _activeSessions.keys.toSet(),
+            onLeaveRoom: _leaveChatSession,
             onConnect: (h, p) => _startChatSession(h, p),
             onConnectWithMode: (h, p, m) => _startChatSession(h, p, m),
             onOpenSettings: () => setState(() => _view = _AppView.settings),
@@ -216,29 +289,42 @@ class _MainTabShellState extends State<MainTabShell> {
                 ? () => setState(() => _view = _AppView.test)
                 : null,
           ),
-          _inActiveChatSession
-              ? KeyedSubtree(
-                  key: ValueKey('${_activeRoomPin}_${_activeRoomMode.name}'),
-                  child: ChatScreen(
-                    key: _chatKey,
-                    handle: _activeHandle,
-                    roomPin: _activeRoomPin,
-                    relayUrl: _activeRelayUrl,
-                    onionMode: _activeRoomMode == RoomTransportMode.onion,
-                    transportMode: _activeRoomMode,
-                    torrentManager: _torrentManager,
-                    onOpenTorrentsTab: () => setState(() => _view = _AppView.files),
-                    onExit: _exitChatSession,
-                  ),
+          sessions.isNotEmpty
+              ? IndexedStack(
+                  index: activeSessionIdx >= 0 ? activeSessionIdx : 0,
+                  children: [
+                    for (final s in sessions)
+                      KeyedSubtree(
+                        key: ValueKey('session_${s.roomPin}_${s.mode.name}_${s.handle}'),
+                        child: ChatScreen(
+                          key: s.chatKey,
+                          handle: s.handle,
+                          roomPin: s.roomPin,
+                          relayUrl: s.relayUrl,
+                          onionMode: s.mode == RoomTransportMode.onion,
+                          transportMode: s.mode,
+                          isRoomVisible: _view == _AppView.chat && _currentRoomKey == s.roomPin,
+                          onBackgroundActivity: () {
+                            if (!mounted) return;
+                            dynamic state = _connectionKey.currentState;
+                            state?.refreshSavedData();
+                          },
+                          torrentManager: s.torrentManager,
+                          onOpenTorrentsTab: () => setState(() => _view = _AppView.files),
+                          onBackToChats: _minimizeChatSession,
+                          onExit: () => unawaited(_leaveChatSession(s.roomPin)),
+                        ),
+                      ),
+                  ],
                 )
               : const SizedBox.shrink(),
           TorrentsScreen(
-            manager: _torrentManager,
-            activeRoomPin: _activeRoomPin,
-            inActiveSession: _inActiveChatSession,
+            manager: currentSession?.torrentManager ?? _idleTorrentManager,
+            activeRoomPin: currentSession?.roomPin ?? '',
+            inActiveSession: currentSession != null,
             onBack: () => setState(() => _view = _AppView.chat),
             onSeedAdded: (torrent) async {
-              _chatKey.currentState?.addLocalSeedMessage(torrent);
+              _currentSession?.chatKey.currentState?.addLocalSeedMessage(torrent);
             },
           ),
           SettingsScreen(

@@ -30,6 +30,8 @@ class _ConversationItem {
 class ConnectionScreen extends StatefulWidget {
   final Function(String handle, String pin) onConnect;
   final Function(String handle, String pin, RoomTransportMode mode)? onConnectWithMode;
+  final Set<String> activeRoomKeys;
+  final Future<void> Function(String roomKey)? onLeaveRoom;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenTestHarness;
   final bool onionMode;
@@ -38,6 +40,8 @@ class ConnectionScreen extends StatefulWidget {
     Key? key,
     required this.onConnect,
     this.onConnectWithMode,
+    this.activeRoomKeys = const {},
+    this.onLeaveRoom,
     this.onOpenSettings,
     this.onOpenTestHarness,
     this.onionMode = false,
@@ -387,6 +391,10 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         initialPin: parts.pin,
         initialOnionPeer: existingPeer ?? '',
         onSave: (newRoomKey, newMode, onionPeer) async {
+          if (widget.activeRoomKeys.contains(item.roomKey) &&
+              (newRoomKey != item.roomKey || newMode != item.mode)) {
+            await widget.onLeaveRoom?.call(item.roomKey);
+          }
           await ChatLogic.updateRecentRoom(
             oldRoomKey: item.roomKey,
             newRoomKey: newRoomKey,
@@ -470,6 +478,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD32F2F)),
             onPressed: () async {
+              if (widget.activeRoomKeys.contains(item.roomKey)) {
+                await widget.onLeaveRoom?.call(item.roomKey);
+              }
               await ChatLogic.deleteRecentPeer(item.roomKey);
               if (ctx.mounted) {
                 Navigator.of(ctx).pop();
@@ -637,6 +648,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 separatorBuilder: (_, __) => const SizedBox(height: 2),
                 itemBuilder: (ctx, idx) {
                   final item = visibleConversations[idx];
+                  final isActive = widget.activeRoomKeys.contains(item.roomKey);
                   final isOnion = item.mode == RoomTransportMode.onion;
                   final avatarColor = isOnion
                       ? const Color(0xFF23232E)
@@ -670,6 +682,23 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                     ),
                                   ),
                                 ),
+                                if (isActive)
+                                  Positioned(
+                                    right: -2,
+                                    top: -2,
+                                    child: Semantics(
+                                      label: 'Active room',
+                                      child: Container(
+                                        width: 12,
+                                        height: 12,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF00E676),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: cardBg, width: 2),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 if (isOnion)
                                   Positioned(
                                     right: -3,
@@ -777,20 +806,27 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                   _openEditRoomSheet(item);
                                 } else if (action == 'share') {
                                   _showInviteSheet(item);
+                                } else if (action == 'leave') {
+                                  widget.onLeaveRoom?.call(item.roomKey);
                                 } else if (action == 'delete') {
                                   _confirmDeletePeer(item);
                                 }
                               },
-                              itemBuilder: (ctx) => const [
-                                PopupMenuItem(
+                              itemBuilder: (ctx) => [
+                                const PopupMenuItem(
                                   value: 'edit',
                                   child: Text('Edit Chat', style: TextStyle(color: Colors.white)),
                                 ),
-                                PopupMenuItem(
+                                const PopupMenuItem(
                                   value: 'share',
                                   child: Text('Share Invite Code', style: TextStyle(color: Colors.white)),
                                 ),
-                                PopupMenuItem(
+                                if (isActive && widget.onLeaveRoom != null)
+                                  const PopupMenuItem(
+                                    value: 'leave',
+                                    child: Text('Leave Room', style: TextStyle(color: Color(0xFFFFB74D))),
+                                  ),
+                                const PopupMenuItem(
                                   value: 'delete',
                                   child: Text('Delete Chat', style: TextStyle(color: Color(0xFFFF7043))),
                                 ),

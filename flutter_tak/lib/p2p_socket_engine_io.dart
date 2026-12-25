@@ -244,7 +244,11 @@ class P2pSocketEngine {
   Future<void> _startTcpServer({bool shared = true, bool loopbackOnly = false}) async {
     try {
       final bindAddr = loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4;
-      _tcpServer = await ServerSocket.bind(bindAddr, _boundTcpPort, shared: shared);
+      try {
+        _tcpServer = await ServerSocket.bind(bindAddr, _boundTcpPort, shared: false);
+      } catch (_) {
+        _tcpServer = await ServerSocket.bind(bindAddr, 0);
+      }
       _boundTcpPort = _tcpServer!.port;
       _tcpServer?.listen((Socket clientSocket) {
         final allowLoopbackDup =
@@ -256,12 +260,16 @@ class P2pSocketEngine {
 
   Future<void> _startUdpBeaconListener() async {
     try {
-      _udpSocket = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        _configuredUdpPort,
-        reuseAddress: true,
-        reusePort: true,
-      );
+      try {
+        _udpSocket = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          _configuredUdpPort,
+          reuseAddress: true,
+          reusePort: true,
+        );
+      } catch (_) {
+        _udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      }
       _udpSocket?.broadcastEnabled = true;
       _udpSocket?.listen((RawSocketEvent event) {
         if (event == RawSocketEvent.read) {

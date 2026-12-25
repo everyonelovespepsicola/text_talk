@@ -39,6 +39,7 @@ class TorOnionEngine {
     required int targetLocalTcpPort,
     int virtualPort = 8889,
     String? savedPrivateKey,
+    String? dataDirTag,
   }) async =>
       false;
 

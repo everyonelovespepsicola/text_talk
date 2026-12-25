@@ -27,7 +27,7 @@ typedef Socks5Connection = ({
 /// provisioning (`ADD_ONION`), and pure-Dart SOCKS5 dialing without extra packages.
 class TorOnionEngine {
   static const MethodChannel _torChannel = MethodChannel('com.texttalk.app/tor');
-  static Future<void> _activeShutdown = Future.value();
+  static final Map<String, Future<void>> _activeShutdownByDir = {};
 
   final String? torBinaryOverride;
   final int? socksPortOverride;
@@ -50,6 +50,7 @@ class TorOnionEngine {
   String? _serviceId;
   String? _lastPrivateKey;
   String? _lastError;
+  String? _activeDataDirPath;
   bool _disposed = false;
   bool _usingExternalDaemon = false;
 
@@ -333,6 +334,7 @@ class TorOnionEngine {
     required int targetLocalTcpPort,
     int virtualPort = 8889,
     String? savedPrivateKey,
+    String? dataDirTag,
   }) async {
     if (_disposed) return false;
     if (_state == TorBootstrapState.ready && _localOnionHost != null) {
@@ -354,7 +356,7 @@ class TorOnionEngine {
       } else {
         final binaryPath = await _resolveTorBinaryPath();
         if (binaryPath != null) {
-          await _launchBundledTor(binaryPath);
+          await _launchBundledTor(binaryPath, dataDirTag: dataDirTag);
         } else if (await _canReachPort('127.0.0.1', socksPortOverride ?? 9050)) {
           _socksPort = socksPortOverride ?? 9050;
           _controlPort = controlPortOverride ?? 9051;
@@ -464,31 +466,41 @@ class TorOnionEngine {
     }
   }
 
-  Future<Directory> _resolveTorDataDir() async {
+  Future<Directory> _resolveTorDataDir({String? dataDirTag}) async {
     Directory base;
     try {
       base = await getApplicationSupportDirectory();
     } catch (_) {
       base = Directory.systemTemp;
     }
-    final dir = Directory('${base.path}${Platform.pathSeparator}texttalk_tor_data');
+    final cleanTag = (dataDirTag ?? '')
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '')
+        .trim();
+    final path = cleanTag.isEmpty
+        ? '${base.path}${Platform.pathSeparator}texttalk_tor_data'
+        : '${base.path}${Platform.pathSeparator}texttalk_tor_data${Platform.pathSeparator}$cleanTag';
+    final dir = Directory(path);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
   }
 
-  Future<void> _launchBundledTor(String binaryPath) async {
+  Future<void> _launchBundledTor(String binaryPath, {String? dataDirTag}) async {
     await stop();
-    try {
-      await _activeShutdown;
-    } catch (_) {}
+    final dataDir = await _resolveTorDataDir(dataDirTag: dataDirTag);
+    _activeDataDirPath = dataDir.path;
+    final pending = _activeShutdownByDir[dataDir.path];
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
     _socksPort = socksPortOverride ?? await _pickUnusedLoopbackPort();
     _controlPort = controlPortOverride ?? await _pickUnusedLoopbackPort();
     _httpTunnelPort = httpTunnelPortOverride ?? await _pickUnusedLoopbackPort();
     _usingExternalDaemon = false;
 
-    final dataDir = await _resolveTorDataDir();
     final cookiePath = '${dataDir.path}${Platform.pathSeparator}control_auth_cookie';
     _cookieAuthFilePath = cookiePath;
     final torrcFile = File('${dataDir.path}${Platform.pathSeparator}torrc');
@@ -558,14 +570,20 @@ class TorOnionEngine {
     final proc = _torProcess;
     _torProcess = null;
     if (proc != null) {
+      final dirKey = _activeDataDirPath ?? '';
       final shutdown = () async {
         try {
           proc.kill();
           await proc.exitCode.timeout(const Duration(seconds: 2));
         } catch (_) {}
       }();
-      _activeShutdown = shutdown;
+      if (dirKey.isNotEmpty) {
+        _activeShutdownByDir[dirKey] = shutdown;
+      }
       await shutdown;
+      if (dirKey.isNotEmpty && _activeShutdownByDir[dirKey] == shutdown) {
+        _activeShutdownByDir.remove(dirKey);
+      }
     }
     _usingExternalDaemon = false;
     if (_state != TorBootstrapState.stopped) {

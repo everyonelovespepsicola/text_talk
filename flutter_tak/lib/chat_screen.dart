@@ -51,6 +51,9 @@ class ChatScreen extends StatefulWidget {
   final String roomPin;
   final String relayUrl;
   final VoidCallback onExit;
+  final VoidCallback? onBackToChats;
+  final bool isRoomVisible;
+  final VoidCallback? onBackgroundActivity;
   final bool enableNetwork;
   final P2pSocketEngine? socketEngineOverride;
   final RtcP2pEngine? rtcEngineOverride;
@@ -67,6 +70,9 @@ class ChatScreen extends StatefulWidget {
     required this.roomPin,
     this.relayUrl = ChatLogic.defaultRelay,
     required this.onExit,
+    this.onBackToChats,
+    this.isRoomVisible = true,
+    this.onBackgroundActivity,
     this.enableNetwork = true,
     this.socketEngineOverride,
     this.rtcEngineOverride,
@@ -684,6 +690,7 @@ class ChatScreenState extends State<ChatScreen> {
     final ok = await tor.start(
       targetLocalTcpPort: _p2pSocketEngine.boundTcpPort,
       savedPrivateKey: savedPrivateKey,
+      dataDirTag: ChatLogic.getTopicHash(widget.roomPin),
     );
     if (!mounted) return;
     if (ok && tor.lastPrivateKey != null && tor.lastPrivateKey!.trim().isNotEmpty) {
@@ -1602,12 +1609,18 @@ class ChatScreenState extends State<ChatScreen> {
       final preview = message.isFile
           ? '📎 ${message.fileName ?? 'Shared file'}'
           : '${message.isMe ? 'You' : message.sender}: ${message.text}';
+      final countUnread = !widget.isRoomVisible && !message.isMe;
       unawaited(
         ChatLogic.saveRoomLastPreview(
           widget.roomPin,
           text: preview,
           timestamp: message.timestamp,
-        ),
+          incrementUnread: countUnread,
+        ).then((_) {
+          if (countUnread) {
+            widget.onBackgroundActivity?.call();
+          }
+        }),
       );
     }
     if (insertedAtEnd) {
@@ -2154,7 +2167,7 @@ class ChatScreenState extends State<ChatScreen> {
         leading: IconButton(
           tooltip: 'Back to Chats',
           icon: Icon(Icons.arrow_back, color: secondaryAccent),
-          onPressed: widget.onExit,
+          onPressed: widget.onBackToChats ?? widget.onExit,
         ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2239,7 +2252,7 @@ class ChatScreenState extends State<ChatScreen> {
                 ),
               const PopupMenuItem(
                 value: 'leave',
-                child: Text('Leave Chat', style: TextStyle(color: Color(0xFFFF7043))),
+                child: Text('Leave Room', style: TextStyle(color: Color(0xFFFF7043))),
               ),
             ],
           ),
