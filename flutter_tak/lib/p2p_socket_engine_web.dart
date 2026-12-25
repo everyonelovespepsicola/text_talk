@@ -18,6 +18,7 @@ class P2pSocketEngine {
   bool get isDirectConnected => false;
   int get boundTcpPort => tcpPort;
   int get activePeerCount => 0;
+  bool isOnionTargetConnected(String targetKey) => false;
   Set<String> get connectedLanClientIds => const <String>{};
 
   String get connectionStatusText => "🌐 E2EE CLOUD RELAY";

@@ -1118,6 +1118,25 @@ class ChatLogic {
     return urls;
   }
 
+  /// Returns ordered discovery relay URLs for Dark Web `.onion` peer rendezvous.
+  /// Keeps custom self-hosted relays isolated, while pairing public relays with Tor-friendly mirrors.
+  static List<String> buildOnionDiscoveryRelays(String relayUrl) {
+    final normalized = relayUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final primary = normalized.isNotEmpty ? normalized : defaultRelay;
+    if (!_isPublicNtfyRelay(primary)) {
+      return [primary];
+    }
+    final relays = <String>[primary];
+    const torFriendlyMirror = 'https://ntfy.envs.net';
+    if (!relays.contains(torFriendlyMirror)) {
+      relays.add(torFriendlyMirror);
+    }
+    if (!relays.contains(defaultRelay)) {
+      relays.add(defaultRelay);
+    }
+    return relays;
+  }
+
   static String _topicEndpoint(String baseRelayUrl, String topic) {
     if (baseRelayUrl.endsWith("/$topic")) return baseRelayUrl;
     return "$baseRelayUrl/$topic";
@@ -1469,7 +1488,6 @@ class ChatLogic {
 
         String reconnectSinceParam() {
           if (!initialHistoryRequested) {
-            initialHistoryRequested = true;
             return configuredSince;
           }
           final twoMinAgo = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 120;
@@ -1495,6 +1513,7 @@ class ChatLogic {
                 Duration(seconds: pollClient != null ? 20 : 6),
               );
               if (res.statusCode == 200 && !cancelled) {
+                initialHistoryRequested = true;
                 for (final line in res.body.split('\n')) {
                   if (cancelled || controller.isClosed) break;
                   final packet = await _decodeRelayLine(
@@ -1537,6 +1556,7 @@ class ChatLogic {
             );
 
             if (response.statusCode == 200 && !cancelled) {
+              initialHistoryRequested = true;
               streamOpen = true;
               lastStreamActivityAt = DateTime.now();
               final stream = response.stream

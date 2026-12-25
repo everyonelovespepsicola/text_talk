@@ -41,6 +41,8 @@ class P2pSocketEngine {
   bool get isDirectConnected => _activePeerSockets.isNotEmpty && _connectionType == SocketConnectionType.localWifiSocket;
   int get boundTcpPort => _boundTcpPort;
   int get activePeerCount => _activePeerSockets.length;
+  bool isOnionTargetConnected(String targetKey) =>
+      _connectedOnionTargets.containsKey(targetKey.trim().toLowerCase());
   Set<String> get connectedLanClientIds =>
       _socketToClientId.values.where((id) => id.isNotEmpty).toSet();
 

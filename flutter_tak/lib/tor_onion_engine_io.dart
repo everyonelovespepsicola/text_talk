@@ -107,8 +107,10 @@ class TorOnionEngine {
   http.Client? createTorHttpClient() {
     if (_httpTunnelPort <= 0) return null;
     final raw = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..idleTimeout = const Duration(seconds: 15)
       ..findProxy = (_) => 'PROXY 127.0.0.1:$_httpTunnelPort';
-    return IOClient(raw);
+    return _ForceCloseTorHttpClient(raw);
   }
 
   /// Opens a TCP connection through a SOCKS5 proxy (`ATYP=0x03`, no local DNS leak).
@@ -600,5 +602,21 @@ class TorOnionEngine {
     if (!_statusController.isClosed) {
       await _statusController.close();
     }
+  }
+}
+
+class _ForceCloseTorHttpClient extends http.BaseClient {
+  final HttpClient _raw;
+  final IOClient _delegate;
+
+  _ForceCloseTorHttpClient(this._raw) : _delegate = IOClient(_raw);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) => _delegate.send(request);
+
+  @override
+  void close() {
+    _raw.close(force: true);
+    _delegate.close();
   }
 }

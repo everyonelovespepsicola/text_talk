@@ -98,6 +98,7 @@ class ChatScreenState extends State<ChatScreen> {
   final ScrollController _scrollController = ScrollController();
 
   StreamSubscription<Map<String, dynamic>>? _subscription;
+  StreamSubscription<Map<String, dynamic>>? _onionMirrorSubscription;
   StreamSubscription<String>? _socketStatusSub;
   StreamSubscription<Map<String, dynamic>>? _socketMsgSub;
   StreamSubscription<String>? _rtcStatusSub;
@@ -115,7 +116,11 @@ class ChatScreenState extends State<ChatScreen> {
   TorOnionEngine? _torOnionEngine;
   StreamSubscription<String>? _torStatusSub;
   final Set<String> _knownOnionPeers = {};
+  final Set<String> _dialingOnionPeers = {};
+  final Map<String, DateTime> _lastOnionDialAt = {};
   Timer? _onionDialRetryTimer;
+  Timer? _onionInitialRetryTimer;
+  DateTime _lastTorRelayAnnounceAt = DateTime.fromMillisecondsSinceEpoch(0);
   ChatMessage? _onionWarmupMessage;
   bool _useSwarmTrackers = true;
   String _connectionStatusText = "🧲 SEEKING SWARM PEERS";
@@ -711,21 +716,54 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _scheduleOnionDialIfNeeded(String ep, {bool respectCooldown = true}) {
+    if (!mounted || !_isOnionMode) return;
+    if (ep == _torOnionEngine?.localOnionEndpoint) return;
+    if (_p2pSocketEngine.isOnionTargetConnected(ep)) return;
+    if (_dialingOnionPeers.contains(ep)) return;
+    if (respectCooldown) {
+      final last = _lastOnionDialAt[ep];
+      if (last != null && DateTime.now().difference(last).inSeconds < 12) {
+        return;
+      }
+    }
+    unawaited(_dialOnionPeerWithRetries(ep));
+  }
+
+  void _announceSelfOverTor({bool force = false}) {
+    if (!widget.enableNetwork || !mounted) return;
+    final factory = _activeHttpClientFactory;
+    if (factory == null && ChatLogic.testRelayBus == null) return;
+    final ep = _torOnionEngine?.localOnionEndpoint;
+    if (ep == null || ep.isEmpty) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastTorRelayAnnounceAt).inSeconds < 8) return;
+    _lastTorRelayAnnounceAt = now;
+
+    final relays = ChatLogic.testRelayBus != null
+        ? [widget.relayUrl]
+        : ChatLogic.buildOnionDiscoveryRelays(widget.relayUrl);
+    final payload = {
+      'type': '_onion_peers',
+      'client_id': _effectiveClientId,
+      'peers': [ep],
+    };
+    for (final relay in relays) {
+      unawaited(ChatLogic.sendCloudMessage(
+        relay,
+        widget.roomPin,
+        payload,
+        httpClientFactory: factory,
+      ));
+    }
+  }
+
   void _startTorRelayDiscovery() {
     if (!widget.enableNetwork || !mounted) return;
     final factory = _activeHttpClientFactory;
     if (factory == null && ChatLogic.testRelayBus == null) return;
 
-    // Listen to room topic exclusively through Tor HTTPTunnelPort (zero real IP exposure).
-    _subscription?.cancel();
-    _subscription = ChatLogic.listenCloudMessages(
-      widget.relayUrl,
-      widget.roomPin,
-      widget.handle,
-      localClientId: _effectiveClientId,
-      sinceOverride: '5m',
-      httpClientFactory: factory,
-    ).listen((packet) {
+    void handleRelayPacket(Map<String, dynamic> packet) {
       final cid = (packet['client_id'] ?? '').toString();
       final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
       final isRecent = relayTime == null ||
@@ -734,34 +772,59 @@ class ChatScreenState extends State<ChatScreen> {
         if (_cloudPeerClientIds.add(cid)) {
           _refreshConnectionStatusText();
         }
+        if ((packet['type'] ?? '').toString() == '_onion_peers' &&
+            !_activeLanPeerIds.contains(cid)) {
+          _announceSelfOverTor();
+        }
       }
       _processIncomingPacket(packet, source: 'cloud');
-    });
-
-    void announceSelfOverTor() {
-      if (!mounted) return;
-      final ep = _torOnionEngine?.localOnionEndpoint;
-      if (ep == null || ep.isEmpty) return;
-      unawaited(ChatLogic.sendCloudMessage(
-        widget.relayUrl,
-        widget.roomPin,
-        {
-          'type': '_onion_peers',
-          'client_id': _effectiveClientId,
-          'peers': [ep],
-        },
-        httpClientFactory: factory,
-      ));
     }
 
-    announceSelfOverTor();
+    // Listen to room topic exclusively through Tor HTTPTunnelPort (zero real IP exposure).
+    _subscription?.cancel();
+    _onionMirrorSubscription?.cancel();
+    _onionMirrorSubscription = null;
+
+    final relays = ChatLogic.testRelayBus != null
+        ? [widget.relayUrl]
+        : ChatLogic.buildOnionDiscoveryRelays(widget.relayUrl);
+
+    _subscription = ChatLogic.listenCloudMessages(
+      relays.first,
+      widget.roomPin,
+      widget.handle,
+      localClientId: _effectiveClientId,
+      sinceOverride: '5m',
+      httpClientFactory: factory,
+    ).listen(handleRelayPacket);
+
+    if (relays.length > 1) {
+      _onionMirrorSubscription = ChatLogic.listenCloudMessages(
+        relays[1],
+        widget.roomPin,
+        widget.handle,
+        localClientId: _effectiveClientId,
+        sinceOverride: '5m',
+        httpClientFactory: factory,
+      ).listen(handleRelayPacket);
+    }
+
+    _announceSelfOverTor(force: true);
+    _onionInitialRetryTimer?.cancel();
+    _onionInitialRetryTimer = Timer(const Duration(seconds: 10), () {
+      if (!mounted || _p2pSocketEngine.isDirectConnected) return;
+      _announceSelfOverTor(force: true);
+    });
     _onionDialRetryTimer?.cancel();
-    _onionDialRetryTimer = Timer.periodic(const Duration(seconds: 25), (t) {
-      if (!mounted || _p2pSocketEngine.isDirectConnected) {
-        if (_p2pSocketEngine.isDirectConnected) t.cancel();
-        return;
+    _onionDialRetryTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (!mounted) return;
+      if (!_p2pSocketEngine.isDirectConnected) {
+        _announceSelfOverTor(force: true);
       }
-      announceSelfOverTor();
+      // Retry any discovered .onion peer that is not yet connected (e.g., HSDir propagation delay).
+      for (final ep in _knownOnionPeers.toList()) {
+        _scheduleOnionDialIfNeeded(ep);
+      }
     });
   }
 
@@ -772,6 +835,7 @@ class ChatScreenState extends State<ChatScreen> {
     if (normalized == _torOnionEngine?.localOnionEndpoint) return false;
     _knownOnionPeers.add(normalized);
     await ChatLogic.saveRoomOnionPeer(widget.roomPin, normalized);
+    if (_p2pSocketEngine.isOnionTargetConnected(normalized)) return true;
     final socksPort = _torOnionEngine?.socksPort ?? 0;
     if (socksPort <= 0) return false;
     final connected = await _p2pSocketEngine.connectToOnionPeer(
@@ -789,11 +853,23 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _dialOnionPeerWithRetries(String endpoint) async {
-    for (int attempt = 0; attempt < 4; attempt++) {
-      if (!mounted) return;
-      final ok = await _connectToOnionEndpoint(endpoint);
-      if (ok) return;
-      await Future.delayed(const Duration(seconds: 6));
+    final parsed = ChatLogic.parseOnionEndpoint(endpoint);
+    if (parsed == null) return;
+    final normalized = '${parsed.host}:${parsed.port}';
+    if (!_dialingOnionPeers.add(normalized)) return;
+    try {
+      const delaysSec = [5, 8, 12];
+      for (int attempt = 0; attempt < 4; attempt++) {
+        if (!mounted) return;
+        _lastOnionDialAt[normalized] = DateTime.now();
+        final ok = await _connectToOnionEndpoint(normalized);
+        if (ok) return;
+        if (attempt < delaysSec.length) {
+          await Future.delayed(Duration(seconds: delaysSec[attempt]));
+        }
+      }
+    } finally {
+      _dialingOnionPeers.remove(normalized);
     }
   }
 
@@ -1094,9 +1170,11 @@ class ChatScreenState extends State<ChatScreen> {
       final parsedInline = ChatLogic.parseOnionEndpoint(inlineOnion);
       if (parsedInline != null) {
         final ep = '${parsedInline.host}:${parsedInline.port}';
-        if (ep != _torOnionEngine?.localOnionEndpoint && _knownOnionPeers.add(ep)) {
-          unawaited(ChatLogic.saveRoomOnionPeer(widget.roomPin, ep));
-          unawaited(_dialOnionPeerWithRetries(ep));
+        if (ep != _torOnionEngine?.localOnionEndpoint) {
+          if (_knownOnionPeers.add(ep)) {
+            unawaited(ChatLogic.saveRoomOnionPeer(widget.roomPin, ep));
+          }
+          _scheduleOnionDialIfNeeded(ep);
         }
       }
     }
@@ -1115,11 +1193,10 @@ class ChatScreenState extends State<ChatScreen> {
         if (parsed == null) continue;
         final ep = '${parsed.host}:${parsed.port}';
         if (ep == selfEndpoint) continue;
-        final isNew = _knownOnionPeers.add(ep);
-        if (isNew) {
+        if (_knownOnionPeers.add(ep)) {
           unawaited(ChatLogic.saveRoomOnionPeer(widget.roomPin, ep));
-          unawaited(_dialOnionPeerWithRetries(ep));
         }
+        _scheduleOnionDialIfNeeded(ep);
       }
       return;
     }
@@ -1929,7 +2006,9 @@ class ChatScreenState extends State<ChatScreen> {
     }
     _chunkStallTimers.clear();
     _subscription?.cancel();
+    _onionMirrorSubscription?.cancel();
     _cloudJoinFallbackTimer?.cancel();
+    _onionInitialRetryTimer?.cancel();
     _onionDialRetryTimer?.cancel();
     _socketStatusSub?.cancel();
     _socketMsgSub?.cancel();

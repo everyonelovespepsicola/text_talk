@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:text_talk_flutter/main.dart';
@@ -2851,6 +2852,68 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 8));
   });
+
+  test('buildOnionDiscoveryRelays pairs public relays with ntfy.envs.net and isolates custom relays', () {
+    expect(
+      ChatLogic.buildOnionDiscoveryRelays('https://ntfy.sh'),
+      ['https://ntfy.sh', 'https://ntfy.envs.net'],
+    );
+    expect(
+      ChatLogic.buildOnionDiscoveryRelays('https://ntfy.envs.net/'),
+      ['https://ntfy.envs.net', 'https://ntfy.sh'],
+    );
+    expect(
+      ChatLogic.buildOnionDiscoveryRelays('https://my-private-ntfy.example.com/'),
+      ['https://my-private-ntfy.example.com'],
+    );
+  });
+
+  test('listenCloudMessages preserves sinceOverride until an HTTP 200 succeeds', () async {
+    SharedPreferences.setMockInitialValues({});
+    ChatLogic.testRelayBus = null;
+    final seenSinceParams = <String?>[];
+    var calls = 0;
+
+    final sub = ChatLogic.listenCloudMessages(
+      'https://ntfy.sh',
+      'room:pass',
+      'Alice',
+      sinceOverride: '5m',
+      httpClientFactory: () => _StubFailOnceHttpClient((req) {
+        calls++;
+        seenSinceParams.add(req.url.queryParameters['since']);
+        if (calls <= 2) {
+          throw const SocketException('simulated tor exit timeout');
+        }
+        return http.StreamedResponse(
+          Stream.fromIterable([utf8.encode('')]),
+          200,
+        );
+      }),
+    ).listen((_) {});
+
+    await Future.delayed(const Duration(milliseconds: 2500));
+    await sub.cancel();
+
+    expect(seenSinceParams.length, greaterThanOrEqualTo(3));
+    expect(seenSinceParams[0], '5m');
+    expect(seenSinceParams[1], '5m');
+    expect(seenSinceParams[2], '5m');
+  });
+
+  test('P2pSocketEngine reports isOnionTargetConnected false when disconnected', () {
+    final engine = P2pSocketEngine();
+    expect(engine.isOnionTargetConnected('hyo374nyasclawt3miwwbbxt7u2ept32i2efsuokbffmtpnyiplaz7yd.onion:8889'), isFalse);
+    engine.dispose();
+  });
+}
+
+class _StubFailOnceHttpClient extends http.BaseClient {
+  final http.StreamedResponse Function(http.BaseRequest req) _handler;
+  _StubFailOnceHttpClient(this._handler);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async => _handler(request);
 }
 
 class _FakeWarmupTorOnionEngine extends TorOnionEngine {
@@ -2936,6 +2999,9 @@ class _FakeDeduplicatedOnionSocketEngine implements P2pSocketEngine {
 
   @override
   int get activePeerCount => _socketCount;
+
+  @override
+  bool isOnionTargetConnected(String targetKey) => false;
 
   @override
   Set<String> get connectedLanClientIds => _peerIds;
