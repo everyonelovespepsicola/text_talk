@@ -9,6 +9,7 @@ param(
     [string]$Branch = "master",
     [string]$CommitMessage = "",
     [switch]$SkipCommit,
+    [switch]$ForceDispatch,
     [switch]$NoWait,
     [int]$TimeoutSeconds = 600
 )
@@ -96,6 +97,7 @@ try {
     }
 
     $headSha = (git rev-parse HEAD).Trim()
+    $pushStartedAt = [DateTimeOffset]::UtcNow.AddSeconds(-5)
     Write-Host "[2/4] Pushing branch '$Branch' ($($headSha.Substring(0, 7))) to '$Remote'..." -ForegroundColor Yellow
     git push -u $Remote $Branch
     if ($LASTEXITCODE -ne 0) { throw "git push failed." }
@@ -121,51 +123,90 @@ try {
         }
     }
 
-    $dispatchStartedAt = [DateTimeOffset]::UtcNow.AddSeconds(-5)
-    Write-Host "[4/4] Triggering GitHub Pages workflow (pages.yml on $Branch)..." -ForegroundColor Yellow
-    $dispatch = $null
-    for ($i = 1; $i -le 5; $i++) {
-        $dispatch = Invoke-NativeQuiet -Exe "gh" -Arguments @("workflow", "run", "pages.yml", "--repo", $fullRepo, "--ref", $Branch)
-        if ($dispatch.ExitCode -eq 0) { break }
-        if ($i -lt 5) { Start-Sleep -Seconds 3 }
-    }
-    if ($dispatch.ExitCode -ne 0) {
-        throw "Failed to trigger pages.yml workflow:`n$($dispatch.Output)"
-    }
-
-    if ($NoWait) {
-        Write-Host "[+] Workflow dispatched (-NoWait). Check progress with: gh run list --repo $fullRepo --workflow pages.yml" -ForegroundColor Green
-        exit 0
-    }
-
-    Write-Host "    [+] Waiting for workflow run to register..." -ForegroundColor Cyan
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
-    $targetRun = $null
-    while ([DateTimeOffset]::UtcNow -lt $deadline) {
+    Write-Host "[4/4] Resolving/triggering GitHub Pages workflow (pages.yml on $Branch)..." -ForegroundColor Yellow
+    $workflowIndexed = $false
+    for ($w = 1; $w -le 15; $w++) {
+        $wfRes = Invoke-NativeQuiet -Exe "gh" -Arguments @("api", "repos/$fullRepo/actions/workflows/pages.yml")
+        if ($wfRes.ExitCode -eq 0) {
+            $workflowIndexed = $true
+            break
+        }
         Start-Sleep -Seconds 3
-        $runsRes = Invoke-NativeQuiet -Exe "gh" -Arguments @(
-            "run", "list",
-            "--repo", $fullRepo,
-            "--workflow", "pages.yml",
-            "--branch", $Branch,
-            "--limit", "10",
-            "--json", "databaseId,status,conclusion,event,headSha,createdAt,url"
-        )
-        if ($runsRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($runsRes.Output)) {
-            $runs = $runsRes.Output | ConvertFrom-Json
-            foreach ($r in $runs) {
-                $created = [DateTimeOffset]::Parse($r.createdAt)
-                if ($r.event -eq "workflow_dispatch" -and $r.headSha -eq $headSha -and $created -ge $dispatchStartedAt) {
-                    $targetRun = $r
-                    break
+    }
+    if (-not $workflowIndexed) {
+        throw "Workflow 'pages.yml' was not indexed on $fullRepo after waiting."
+    }
+
+    $targetRun = $null
+    if (-not $ForceDispatch) {
+        # Check briefly whether git push already queued a push-triggered Pages run for HEAD
+        for ($c = 1; $c -le 4; $c++) {
+            $existingRes = Invoke-NativeQuiet -Exe "gh" -Arguments @(
+                "run", "list",
+                "--repo", $fullRepo,
+                "--workflow", "pages.yml",
+                "--branch", $Branch,
+                "--limit", "5",
+                "--json", "databaseId,status,conclusion,event,headSha,createdAt,url"
+            )
+            if ($existingRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRes.Output)) {
+                $runs = $existingRes.Output | ConvertFrom-Json
+                foreach ($r in $runs) {
+                    $created = [DateTimeOffset]::Parse($r.createdAt)
+                    if ($r.headSha -eq $headSha -and $created -ge $pushStartedAt -and $r.status -ne "completed") {
+                        $targetRun = $r
+                        break
+                    }
                 }
+                if ($null -ne $targetRun) { break }
             }
-            if ($null -ne $targetRun) { break }
+            Start-Sleep -Seconds 2
         }
     }
 
+    if ($null -ne $targetRun) {
+        Write-Host "    [+] Push already triggered Pages run #$($targetRun.databaseId) ($($targetRun.url))" -ForegroundColor Green
+    } else {
+        $dispatchStartedAt = [DateTimeOffset]::UtcNow.AddSeconds(-5)
+        $dispatch = Invoke-NativeQuiet -Exe "gh" -Arguments @("workflow", "run", "pages.yml", "--repo", $fullRepo, "--ref", $Branch)
+        if ($dispatch.ExitCode -ne 0) {
+            throw "Failed to trigger pages.yml workflow:`n$($dispatch.Output)"
+        }
+        Write-Host "    [+] Dispatched pages.yml workflow run; waiting for registration..." -ForegroundColor Cyan
+        $waitDeadline = [DateTimeOffset]::UtcNow.AddSeconds(60)
+        while ([DateTimeOffset]::UtcNow -lt $waitDeadline) {
+            Start-Sleep -Seconds 3
+            $runsRes = Invoke-NativeQuiet -Exe "gh" -Arguments @(
+                "run", "list",
+                "--repo", $fullRepo,
+                "--workflow", "pages.yml",
+                "--branch", $Branch,
+                "--limit", "10",
+                "--json", "databaseId,status,conclusion,event,headSha,createdAt,url"
+            )
+            if ($runsRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($runsRes.Output)) {
+                $runs = $runsRes.Output | ConvertFrom-Json
+                foreach ($r in $runs) {
+                    $created = [DateTimeOffset]::Parse($r.createdAt)
+                    if ($r.event -eq "workflow_dispatch" -and $r.headSha -eq $headSha -and $created -ge $dispatchStartedAt) {
+                        $targetRun = $r
+                        break
+                    }
+                }
+                if ($null -ne $targetRun) { break }
+            }
+        }
+    }
+
+    if ($NoWait) {
+        Write-Host "[+] Pages deployment triggered (-NoWait). Check progress with: gh run list --repo $fullRepo --workflow pages.yml" -ForegroundColor Green
+        exit 0
+    }
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+
     if ($null -eq $targetRun) {
-        throw "Timed out waiting for pages.yml workflow_dispatch run for $headSha."
+        throw "Timed out waiting for pages.yml workflow run for $headSha."
     }
 
     $runId = [string]$targetRun.databaseId
