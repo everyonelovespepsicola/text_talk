@@ -18,6 +18,9 @@
     - Updated error handling for socket disconnects"
     ```
 
+## GitHub Push Rule
+- **Push Only When Explicitly Instructed:** Local `git add .` and `git commit` are ALWAYS permitted and expected after changes, but NEVER push to GitHub (`git push`, `.\push.ps1`, creating/updating GitHub releases, or modifying remote GitHub state) unless the user explicitly instructs you to push or publish to GitHub.
+
 ## Background Script Monitoring & Log Tails
 - **Background Tasks:** Whenever you launch a background script, process, or long-running command (using `run_command` async or background tasks), you MUST display the exact PowerShell tail log command in your chat response so the user can follow along live.
 - Example snippet to print in chat response:
