@@ -418,12 +418,14 @@ class P2pSocketEngine {
 
     if (_myClientId.isNotEmpty) {
       try {
-        final hello = jsonEncode({
+        final hello = <String, dynamic>{
           'type': '_lan_hello',
           'sender': _myHandle,
           'client_id': _myClientId,
-        });
-        socket.add(utf8.encode('$hello\n'));
+          if (_activeRoomPin.isNotEmpty)
+            'room_tag': ChatLogic.getTopicHash(_activeRoomPin),
+        };
+        socket.add(utf8.encode('${jsonEncode(hello)}\n'));
       } catch (_) {}
     }
 
@@ -462,6 +464,15 @@ class P2pSocketEngine {
             try {
               final jsonDict = jsonDecode(trimmed);
               if (jsonDict is Map<String, dynamic>) {
+                if (jsonDict['type'] == '_lan_hello') {
+                  final peerRoomTag = (jsonDict['room_tag'] ?? '').toString().trim();
+                  if (_activeRoomPin.isNotEmpty &&
+                      peerRoomTag.isNotEmpty &&
+                      peerRoomTag != ChatLogic.getTopicHash(_activeRoomPin)) {
+                    _handleSocketDisconnected(socket);
+                    return;
+                  }
+                }
                 final cid = (jsonDict['client_id'] ?? '').toString().trim();
                 if (cid.isNotEmpty && cid != _myClientId && _socketToClientId[socket] != cid) {
                   _socketToClientId[socket] = cid;

@@ -248,7 +248,8 @@ class ChatLogic {
 
   /// Probes local network environment on launch to detect captive portals / unpaid Wi-Fi.
   static Future<NetworkEnvironment> probeNetworkEnvironment(String relayUrl) async {
-    if (testRelayBus != null) {
+    // Browsers cannot probe root relay URLs without CORS headers and cannot send raw DNS packets.
+    if (testRelayBus != null || kIsWeb) {
       activeEnvironment = NetworkEnvironment.cloudHttp;
       return activeEnvironment;
     }
@@ -1162,7 +1163,7 @@ class ChatLogic {
       final authHeaders = await _relayAuthHeadersForUrl(baseUrl);
       final headers = <String, String>{
         'Content-Type': 'text/plain',
-        'Connection': 'close',
+        if (!kIsWeb) 'Connection': 'close',
         ...authHeaders,
       };
       customClient = httpClientFactory?.call();
@@ -1308,14 +1309,15 @@ class ChatLogic {
         return true;
       }
 
+      final putHeaders = <String, String>{
+        'Filename': attName,
+        'Title': 'ttenc',
+        if (!kIsWeb) 'Connection': 'close',
+      };
       final url = Uri.parse(_topicEndpoint(targetBase, topic));
       final res = await http.put(
         url,
-        headers: {
-          'Filename': attName,
-          'Title': 'ttenc',
-          'Connection': 'close',
-        },
+        headers: putHeaders,
         body: encryptedBytes,
       ).timeout(const Duration(seconds: 25));
 
@@ -1331,11 +1333,7 @@ class ChatLogic {
         await Future.delayed(Duration(milliseconds: waitMs));
         final retryRes = await http.put(
           url,
-          headers: {
-            'Filename': attName,
-            'Title': 'ttenc',
-            'Connection': 'close',
-          },
+          headers: putHeaders,
           body: encryptedBytes,
         ).timeout(const Duration(seconds: 25));
         if (retryRes.statusCode == 200 || retryRes.statusCode == 201) return true;

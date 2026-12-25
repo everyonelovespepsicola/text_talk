@@ -2906,6 +2906,49 @@ void main() {
     expect(engine.isOnionTargetConnected('hyo374nyasclawt3miwwbbxt7u2ept32i2efsuokbffmtpnyiplaz7yd.onion:8889'), isFalse);
     engine.dispose();
   });
+
+  test('P2pSocketEngine rejects mismatched room_tag on _lan_hello handshake', () async {
+    final roomA = P2pSocketEngine();
+    final roomB = P2pSocketEngine();
+    final receivedInRoomA = <Map<String, dynamic>>[];
+    final sub = roomA.onP2pMessage.listen(receivedInRoomA.add);
+    try {
+      await roomA.initSession(
+        'room-alpha:111111',
+        'Alice',
+        clientId: 'c_alpha',
+        tcpPortOverride: 0,
+        enableBroadcast: false,
+        enableStunProbe: false,
+        loopbackOnly: true,
+      );
+      await roomB.initSession(
+        'room-beta:222222',
+        'Bob',
+        clientId: 'c_beta',
+        tcpPortOverride: 0,
+        enableBroadcast: false,
+        enableStunProbe: false,
+        loopbackOnly: true,
+      );
+
+      await roomB.connectToPeerIp('127.0.0.1', roomA.boundTcpPort, true);
+      for (int i = 0; i < 30; i++) {
+        if (!roomA.isDirectConnected && !roomB.isDirectConnected) break;
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+
+      expect(roomA.isDirectConnected, isFalse);
+      expect(roomB.isDirectConnected, isFalse);
+      expect(roomA.connectedLanClientIds, isEmpty);
+      expect(roomB.connectedLanClientIds, isEmpty);
+      expect(receivedInRoomA, isEmpty);
+    } finally {
+      await sub.cancel();
+      roomA.dispose();
+      roomB.dispose();
+    }
+  });
 }
 
 class _StubFailOnceHttpClient extends http.BaseClient {

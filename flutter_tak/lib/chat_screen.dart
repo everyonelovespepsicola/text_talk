@@ -673,11 +673,13 @@ class ChatScreenState extends State<ChatScreen> {
       _processIncomingPacket(packet, source: 'lan');
     });
 
-    // Loopback-only TCP server: zero LAN UDP beacons, zero STUN probes, zero clearnet WebRTC.
+    // Loopback-only TCP server on an ephemeral port: zero LAN UDP beacons, zero STUN probes,
+    // zero clearnet WebRTC, and never collides with port 8889 used by LAN/Swarm sessions.
     await _p2pSocketEngine.initSession(
       widget.roomPin,
       widget.handle,
       clientId: _effectiveClientId,
+      tcpPortOverride: 0,
       enableBroadcast: false,
       enableStunProbe: false,
       loopbackOnly: true,
