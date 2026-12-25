@@ -32,6 +32,13 @@ class ThemeEngine {
           ? const ['Segoe UI Emoji']
           : const ['NotoColorEmoji', 'Noto Color Emoji'];
 
+  /// Fallback for mixed text inputs (`TextField`): avoid passing `NotoColorEmoji`
+  /// on Android/Web because its cmap overrides ASCII space and digit advance widths.
+  static List<String>? get textWithEmojiFallback =>
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+          ? const ['Segoe UI Emoji']
+          : null;
+
   static const List<DarkThemePalette> themes = [
     DarkThemePalette(
       name: "Tokyo Midnight",

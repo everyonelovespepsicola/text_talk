@@ -2703,6 +2703,24 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 8));
   });
+
+  testWidgets('ChatScreen compose TextField does not apply NotoColorEmoji fallback on Android', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.themes[0]),
+        home: ChatScreen(
+          handle: 'Mom',
+          roomPin: 'family:123456',
+          enableNetwork: false,
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final textField = tester.widget<TextField>(find.byType(TextField));
+    expect(textField.style?.fontFamilyFallback, isNull);
+  });
 }
 
 class _FakeWarmupTorOnionEngine extends TorOnionEngine {

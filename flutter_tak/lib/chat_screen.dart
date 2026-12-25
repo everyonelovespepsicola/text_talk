@@ -2475,7 +2475,7 @@ class ChatScreenState extends State<ChatScreen> {
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 14,
-                        fontFamilyFallback: ThemeEngine.emojiFontFallback,
+                        fontFamilyFallback: ThemeEngine.textWithEmojiFallback,
                       ),
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendText(),
