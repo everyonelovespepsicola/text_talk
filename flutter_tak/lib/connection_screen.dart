@@ -259,7 +259,6 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 ),
                 child: SelectableText(
                   token,
-                  maxLines: 2,
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
               ),

@@ -42,7 +42,7 @@ class TextTalkApp extends StatefulWidget {
 class _TextTalkAppState extends State<TextTalkApp> {
   DarkThemePalette _activePalette = ThemeEngine.themes[0];
   bool _onionMode = false;
-  bool _activeRoomIsOnion = false;
+  bool? _activeRoomOnionOverride;
 
   @override
   void initState() {
@@ -74,16 +74,17 @@ class _TextTalkAppState extends State<TextTalkApp> {
     ChatLogic.saveOnionMode(enabled);
   }
 
-  void _changeActiveRoomOnion(bool active) {
-    if (_activeRoomIsOnion == active) return;
+  void _changeActiveRoomOnion(bool? active) {
+    if (_activeRoomOnionOverride == active) return;
     setState(() {
-      _activeRoomIsOnion = active;
+      _activeRoomOnionOverride = active;
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final effectivePalette = (_onionMode || _activeRoomIsOnion)
+    final useOnionTheme = _activeRoomOnionOverride ?? _onionMode;
+    final effectivePalette = useOnionTheme
         ? ThemeEngine.onionStealthTheme
         : _activePalette;
     return MaterialApp(
@@ -108,7 +109,7 @@ class MainTabShell extends StatefulWidget {
   final bool onionMode;
   final Function(String city) onThemeCityChanged;
   final Function(bool enabled)? onOnionModeChanged;
-  final Function(bool active)? onActiveRoomOnionChanged;
+  final Function(bool? active)? onActiveRoomOnionChanged;
 
   const MainTabShell({
     Key? key,
@@ -166,7 +167,7 @@ class _MainTabShellState extends State<MainTabShell> {
 
   void _exitChatSession() {
     unawaited(_torrentManager.clearSession());
-    widget.onActiveRoomOnionChanged?.call(false);
+    widget.onActiveRoomOnionChanged?.call(null);
     setState(() {
       _inActiveChatSession = false;
       _view = _AppView.home;
@@ -225,7 +226,7 @@ class _MainTabShellState extends State<MainTabShell> {
                     handle: _activeHandle,
                     roomPin: _activeRoomPin,
                     relayUrl: _activeRelayUrl,
-                    onionMode: _activeRoomMode == RoomTransportMode.onion || widget.onionMode,
+                    onionMode: _activeRoomMode == RoomTransportMode.onion,
                     transportMode: _activeRoomMode,
                     torrentManager: _torrentManager,
                     onOpenTorrentsTab: () => setState(() => _view = _AppView.files),

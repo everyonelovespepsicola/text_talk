@@ -83,6 +83,10 @@ class ChatScreen extends StatefulWidget {
 }
 
 class ChatScreenState extends State<ChatScreen> {
+  static int _sessionCounter = 0;
+  late final String _sessionClientId =
+      'c_${DateTime.now().microsecondsSinceEpoch}_${++_sessionCounter}';
+
   final List<ChatMessage> _messages = [];
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -208,7 +212,6 @@ class ChatScreenState extends State<ChatScreen> {
         summary[author] = entries.keys.reduce((a, b) => a > b ? a : b);
       }
     });
-    if (summary.isEmpty) return;
     unawaited(_sendDirectAll({
       'type': '_feed_have',
       'client_id': _effectiveClientId,
@@ -320,7 +323,7 @@ class ChatScreenState extends State<ChatScreen> {
   }) =>
       _processIncomingPacket(packet, source: source);
 
-  String get _effectiveClientId => widget.localClientIdOverride ?? ChatLogic.myClientId;
+  String get _effectiveClientId => widget.localClientIdOverride ?? _sessionClientId;
 
   Set<String> get _activeLanPeerIds {
     if (!_p2pSocketEngine.isDirectConnected) return const <String>{};
@@ -712,7 +715,7 @@ class ChatScreenState extends State<ChatScreen> {
       widget.relayUrl,
       widget.roomPin,
       widget.handle,
-      localClientId: widget.localClientIdOverride,
+      localClientId: _effectiveClientId,
       sinceOverride: '5m',
       httpClientFactory: factory,
     ).listen((packet) {
@@ -1033,7 +1036,7 @@ class ChatScreenState extends State<ChatScreen> {
       widget.relayUrl,
       widget.roomPin,
       widget.handle,
-      localClientId: widget.localClientIdOverride,
+      localClientId: _effectiveClientId,
     ).listen((packet) {
       final cid = (packet['client_id'] ?? '').toString();
       final relayTime = packet['_relay_time'] is int ? packet['_relay_time'] as int : null;
@@ -1173,9 +1176,13 @@ class ChatScreenState extends State<ChatScreen> {
         final replayedId = (replayed['msg_id'] ?? '').toString();
         final rawTs = replayed['timestamp'];
         final tsMs = rawTs is int ? rawTs : int.tryParse('${rawTs ?? ''}') ?? 0;
+        final isOwnPriorMessage =
+            (replayed['origin_device_id'] ?? '').toString() == ChatLogic.myClientId &&
+            widget.localClientIdOverride == null;
         final isFreshFeedMsg = tsMs > 0 &&
             (DateTime.now().millisecondsSinceEpoch - tsMs).abs() <= 180000;
-        if (isFreshFeedMsg &&
+        if (!isOwnPriorMessage &&
+            isFreshFeedMsg &&
             replayedType == 'text' &&
             replayedId.isNotEmpty &&
             !replayedId.startsWith('join_') &&
@@ -1374,12 +1381,16 @@ class ChatScreenState extends State<ChatScreen> {
       }
     } else if (type == 'text') {
       final text = packet['text'] ?? '';
+      final isOwnPriorMessage =
+          (packet['origin_device_id'] ?? '').toString() == ChatLogic.myClientId &&
+          widget.localClientIdOverride == null;
       _addMessage(
         ChatMessage(
+          id: msgId.toString().isNotEmpty ? msgId.toString() : null,
           sender: sender,
           senderClientId: senderClientId.isNotEmpty ? senderClientId : null,
           text: text,
-          isMe: false,
+          isMe: isOwnPriorMessage,
           status: MessageStatus.delivered,
           timestamp: ChatLogic.extractPacketTimestamp(packet),
         ),
@@ -1421,9 +1432,7 @@ class ChatScreenState extends State<ChatScreen> {
             fileId: fileId,
             receiverCandidates: _p2pSocketEngine.getLocalCandidates(),
           );
-          if (widget.localClientIdOverride != null) {
-            acceptPacket['client_id'] = widget.localClientIdOverride;
-          }
+          acceptPacket['client_id'] = _effectiveClientId;
           ChatLogic.sendCloudMessage(widget.relayUrl, widget.roomPin, acceptPacket);
         }
       }
@@ -1648,6 +1657,7 @@ class ChatScreenState extends State<ChatScreen> {
       if (_isOnionMode && _torOnionEngine?.localOnionEndpoint != null)
         "onion_endpoint": _torOnionEngine!.localOnionEndpoint,
       "client_id": _effectiveClientId,
+      "origin_device_id": ChatLogic.myClientId,
       "feed_author": _effectiveClientId,
       "feed_seq": feedSeq,
     };
@@ -1890,7 +1900,7 @@ class ChatScreenState extends State<ChatScreen> {
         "sender": widget.handle,
         "file_id": fileId,
         "missing_indices": missing,
-        if (widget.localClientIdOverride != null) "client_id": widget.localClientIdOverride,
+        "client_id": _effectiveClientId,
       });
       _scheduleMissingChunkNack(fileId, total);
     });
@@ -2091,7 +2101,6 @@ class ChatScreenState extends State<ChatScreen> {
                 ),
                 child: SelectableText(
                   token,
-                  maxLines: 2,
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
               ),

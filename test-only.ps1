@@ -5,8 +5,8 @@
     widget/unit tests, and executes the compiled app's self-test suite.
 #>
 param(
-    [ValidateSet("windows", "apk", "web", "all")]
-    [string]$Platform = "windows",
+    [ValidateSet("windows", "apk", "windows+apk", "web", "all")]
+    [string]$Platform = "windows+apk",
 
     [ValidateSet("Debug", "Release")]
     [string]$BuildMode = "Debug",
@@ -14,7 +14,8 @@ param(
     [switch]$SkipAnalyze,
     [switch]$SkipFlutterTest,
     [switch]$SkipSelfTest,
-    [switch]$SkipTor
+    [switch]$SkipTor,
+    [switch]$InstallApk
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,17 +68,21 @@ try {
     $modeFlag = if ($BuildMode -eq "Debug") { "--debug" } else { "--release" }
     $testDefines = @("--dart-define=TEXTTALK_TEST_MODE=true")
 
+    $buildWindows = $Platform -in @("windows", "windows+apk", "all")
+    $buildApk = $Platform -in @("apk", "windows+apk", "all")
+    $buildWeb = $Platform -in @("web", "all")
+
     $stagedAndroidDir = Join-Path $REPO_ROOT ".tor-cache\staged\android"
     $androidJniLibsDir = Join-Path $FLUTTER_DIR "android\app\src\main\jniLibs"
 
-    if (-not $SkipTor -and $Platform -ne "web") {
+    if (-not $SkipTor -and ($buildWindows -or $buildApk)) {
         $fetchTorScript = Join-Path $FLUTTER_DIR "fetch_tor.ps1"
         if (Test-Path $fetchTorScript) {
-            $torTarget = if ($Platform -eq "all") { "all" } elseif ($Platform -eq "apk") { "android" } else { "windows" }
+            $torTarget = if ($buildWindows -and $buildApk) { "all" } elseif ($buildApk) { "android" } else { "windows" }
             & $fetchTorScript -Target $torTarget
             if ($LASTEXITCODE -ne 0) { throw "fetch_tor.ps1 failed." }
         }
-        if ($Platform -eq "apk" -or $Platform -eq "all") {
+        if ($buildApk) {
             foreach ($abi in @("arm64-v8a", "armeabi-v7a")) {
                 $stagedSo = Join-Path $stagedAndroidDir "$abi\libTor.so"
                 $destDir = Join-Path $androidJniLibsDir $abi
@@ -93,7 +98,7 @@ try {
 
     Write-Host "`n[4/5] Building test-instrumented app ($Platform, $BuildMode, TEXTTALK_TEST_MODE=true)..." -ForegroundColor Yellow
 
-    if ($Platform -eq "windows" -or $Platform -eq "all") {
+    if ($buildWindows) {
         $builtWinDir = Join-Path $FLUTTER_DIR "build\windows\x64\runner\$BuildMode"
         $staleFlutterAssets = Join-Path $FLUTTER_DIR "build\flutter_assets"
         if (Test-Path $staleFlutterAssets) { Remove-Item -Path $staleFlutterAssets -Recurse -Force }
@@ -122,18 +127,39 @@ try {
         Write-Host "    [+] Windows Test Build: $targetWinDir\text_talk_flutter.exe" -ForegroundColor Green
     }
 
-    if ($Platform -eq "apk" -or $Platform -eq "all") {
-        flutter build apk $modeFlag @testDefines
-        if ($LASTEXITCODE -ne 0) { throw "Android APK test build failed." }
+    $targetApk = $null
+    if ($buildApk) {
+        $apkExtraFlags = if ($BuildMode -eq "Release") { @("--no-tree-shake-icons") } else { @() }
+        flutter build apk $modeFlag @apkExtraFlags @testDefines
+        if ($LASTEXITCODE -ne 0) { throw "Android Universal APK test build failed." }
 
         $apkSubPath = if ($BuildMode -eq "Debug") { "app-debug.apk" } else { "app-release.apk" }
         $builtApk = Join-Path $FLUTTER_DIR "build\app\outputs\flutter-apk\$apkSubPath"
-        $targetApk = Join-Path $BIN_OUT "texttalk-test-flutter-$($BuildMode.ToLower()).apk"
+        $targetApkDir = Join-Path $BIN_OUT "texttalk-test-apk"
+        if (-not (Test-Path $targetApkDir)) { New-Item -ItemType Directory -Path $targetApkDir -Force | Out-Null }
+        $targetApk = Join-Path $targetApkDir "texttalk-test-universal-$($BuildMode.ToLower()).apk"
         Copy-Item -Path $builtApk -Destination $targetApk -Force
-        Write-Host "    [+] Android Test APK:   $targetApk" -ForegroundColor Green
+        Write-Host "    [+] Android Test APK (Universal): $targetApk" -ForegroundColor Green
+
+        if ($InstallApk) {
+            if (-not (Get-Command "adb" -ErrorAction SilentlyContinue)) {
+                throw "-InstallApk specified, but adb was not found on PATH."
+            }
+            $adbLines = adb devices | Select-String -Pattern '^([^\s]+)\s+device$'
+            if (-not $adbLines) {
+                Write-Host "    [!] No online ADB devices detected for -InstallApk." -ForegroundColor Yellow
+            } else {
+                foreach ($m in $adbLines) {
+                    $serial = $m.Matches[0].Groups[1].Value
+                    Write-Host "    [+] Installing test APK on $serial..." -ForegroundColor Cyan
+                    adb -s $serial install -r $targetApk
+                    if ($LASTEXITCODE -ne 0) { throw "adb install failed on device $serial." }
+                }
+            }
+        }
     }
 
-    if ($Platform -eq "web" -or $Platform -eq "all") {
+    if ($buildWeb) {
         flutter build web @testDefines
         if ($LASTEXITCODE -ne 0) { throw "Web test build failed." }
 
@@ -145,7 +171,7 @@ try {
         Write-Host "    [+] Web Test Bundle:    $targetWebDir\index.html" -ForegroundColor Green
     }
 
-    if (($Platform -eq "windows" -or $Platform -eq "all") -and (-not $SkipSelfTest)) {
+    if ($buildWindows -and (-not $SkipSelfTest)) {
         Write-Host "`n[5/5] Executing compiled test binary inside-app self-test suite..." -ForegroundColor Yellow
         $exePath = Join-Path $BIN_OUT "texttalk-test-windows\text_talk_flutter.exe"
         $reportPath = Join-Path $BIN_OUT "texttalk-test-windows\test_report.txt"

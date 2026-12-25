@@ -2602,6 +2602,107 @@ void main() {
     expect(find.text('🧅 Tor Onion ready!'), findsOneWidget);
     expect(find.textContaining('Warming up'), findsNothing);
   });
+
+  testWidgets('ChatScreen re-entry generates distinct session client_id, sends empty _feed_have, and restores prior own messages', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final fakeSocket = _FakeDeduplicatedOnionSocketEngine();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.onionStealthTheme),
+        home: ChatScreen(
+          handle: 'Pure',
+          roomPin: 'onionlab:869307',
+          enableNetwork: false,
+          onionMode: true,
+          socketEngineOverride: fakeSocket,
+          torOnionEngineOverride: _FakeWarmupTorOnionEngine(),
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    fakeSocket.simulateConnected(socketCount: 1, uniquePeerIds: {'peer_win'});
+    await tester.pump();
+
+    final havePackets = fakeSocket.sentPackets
+        .where((p) => p['type'] == '_feed_have')
+        .toList();
+    expect(havePackets, isNotEmpty);
+    final firstSessionClientId = havePackets.first['client_id'] as String;
+    expect(firstSessionClientId, isNot(ChatLogic.myClientId));
+
+    // Simulate peer replaying a message this same device sent during a previous room visit.
+    fakeSocket.emitIncoming({
+      'type': '_feed_item',
+      'client_id': 'peer_win',
+      'item': {
+        'type': 'text',
+        'msg_id': 'msg_prior_1',
+        'sender': 'Pure',
+        'text': 'from earlier session',
+        'timestamp': DateTime.now().millisecondsSinceEpoch,
+        'client_id': 'c_previous_mount_1',
+        'origin_device_id': ChatLogic.myClientId,
+        'feed_author': 'c_previous_mount_1',
+        'feed_seq': 1,
+      },
+    });
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('from earlier session'), findsOneWidget);
+    expect(find.text('You'), findsOneWidget);
+  });
+
+  testWidgets('MainTabShell respects Auto / Fast room mode even when global onionMode is saved true', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      'tor_onion_mode': true,
+      'user_name': 'Mom',
+    });
+    ChatLogic.testRelayBus = InMemoryRelayBus();
+    addTearDown(() {
+      ChatLogic.testRelayBus = null;
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeEngine.buildTheme(ThemeEngine.themes[0]),
+        home: MainTabShell(
+          activePalette: ThemeEngine.themes[0],
+          onionMode: true,
+          onThemeCityChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start chat'));
+    await tester.pumpAndSettle();
+
+    final autoChip = find.text('Auto / Fast (Recommended)');
+    await tester.ensureVisible(autoChip);
+    await tester.tap(autoChip);
+    await tester.pumpAndSettle();
+
+    final nameFields = find.byType(TextField);
+    await tester.enterText(nameFields.last, 'familyauto');
+    await tester.pumpAndSettle();
+
+    final createBtn = find.text('Create Chat');
+    await tester.ensureVisible(createBtn);
+    await tester.tap(createBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.textContaining('Warming up Tor Onion'), findsNothing);
+    expect(find.textContaining('Connecting privately'), findsNothing);
+    expect(find.text('familyauto'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 8));
+  });
 }
 
 class _FakeWarmupTorOnionEngine extends TorOnionEngine {
@@ -2668,6 +2769,10 @@ class _FakeDeduplicatedOnionSocketEngine implements P2pSocketEngine {
     _socketCount = socketCount;
     _peerIds = uniquePeerIds;
     _statusCtrl.add(connectionStatusText);
+  }
+
+  void emitIncoming(Map<String, dynamic> packet) {
+    _msgCtrl.add(packet);
   }
 
   @override

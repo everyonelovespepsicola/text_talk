@@ -27,6 +27,7 @@ typedef Socks5Connection = ({
 /// provisioning (`ADD_ONION`), and pure-Dart SOCKS5 dialing without extra packages.
 class TorOnionEngine {
   static const MethodChannel _torChannel = MethodChannel('com.texttalk.app/tor');
+  static Future<void> _activeShutdown = Future.value();
 
   final String? torBinaryOverride;
   final int? socksPortOverride;
@@ -479,6 +480,9 @@ class TorOnionEngine {
 
   Future<void> _launchBundledTor(String binaryPath) async {
     await stop();
+    try {
+      await _activeShutdown;
+    } catch (_) {}
     _socksPort = socksPortOverride ?? await _pickUnusedLoopbackPort();
     _controlPort = controlPortOverride ?? await _pickUnusedLoopbackPort();
     _httpTunnelPort = httpTunnelPortOverride ?? await _pickUnusedLoopbackPort();
@@ -537,14 +541,14 @@ class TorOnionEngine {
   Future<void> stop() async {
     _bootstrapTimer?.cancel();
     _bootstrapTimer = null;
-    if (_serviceId != null && _controlPort > 0) {
+    if (_usingExternalDaemon && _serviceId != null && _controlPort > 0) {
       try {
         await sendControlCommand(
           host: '127.0.0.1',
           port: _controlPort,
           cookieFilePath: _cookieAuthFilePath,
           command: 'DEL_ONION $_serviceId',
-          timeout: const Duration(seconds: 2),
+          timeout: const Duration(milliseconds: 500),
         );
       } catch (_) {}
     }
@@ -554,9 +558,14 @@ class TorOnionEngine {
     final proc = _torProcess;
     _torProcess = null;
     if (proc != null) {
-      try {
-        proc.kill();
-      } catch (_) {}
+      final shutdown = () async {
+        try {
+          proc.kill();
+          await proc.exitCode.timeout(const Duration(seconds: 2));
+        } catch (_) {}
+      }();
+      _activeShutdown = shutdown;
+      await shutdown;
     }
     _usingExternalDaemon = false;
     if (_state != TorBootstrapState.stopped) {
