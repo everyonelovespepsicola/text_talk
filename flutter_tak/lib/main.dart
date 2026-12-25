@@ -52,11 +52,9 @@ class _TextTalkAppState extends State<TextTalkApp> {
 
   Future<void> _loadSavedTheme() async {
     final city = await ChatLogic.loadThemeCity();
-    final onionMode = await ChatLogic.loadOnionMode();
     if (!mounted) return;
     setState(() {
       _activePalette = ThemeEngine.getThemeByName(city);
-      _onionMode = onionMode;
     });
   }
 

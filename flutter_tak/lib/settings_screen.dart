@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'chat_logic.dart';
 import 'platform_io.dart';
@@ -33,15 +32,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _authTokenController = TextEditingController();
   final TextEditingController _customTrackersController = TextEditingController();
   final TextEditingController _historySinceController = TextEditingController(text: ChatLogic.defaultHistorySince);
-  static const String _swarmAllPreset = "Torrent Swarm (All wss:// Trackers - Default)";
-  static const String _swarmOpenWtPreset = "Torrent Tracker: OpenWebTorrent (wss://)";
-  static const String _swarmDevWtPreset = "Torrent Tracker: WebTorrent Dev (wss://)";
-  static const String _onionPreset = "Dark Web Tor Onion (.onion P2P)";
 
   String _pingStatus = "Click Ping to test relay";
-  String _selectedPreset = _swarmAllPreset;
-  bool _useSwarmTrackers = true;
-  bool _onionMode = false;
+  String _selectedRelayPreset = ChatLogic.defaultRelayName;
   bool _isScanningNodes = false;
   final Map<String, ({bool ok, String detail})> _scanResults = {};
 
@@ -49,7 +42,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _activeRelayUrl = ChatLogic.defaultRelay;
   String _activeRelayName = ChatLogic.defaultRelayName;
-  String _selectedNetworkMode = "Swarm"; // Options: Swarm, Auto, HTTP, DNS, Local Wi-Fi
 
   @override
   void initState() {
@@ -73,21 +65,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final activeRelay = await ChatLogic.loadActiveRelay();
     final themeCity = await ChatLogic.loadThemeCity();
     final historySince = await ChatLogic.loadHistorySince();
-    final useSwarm = await ChatLogic.loadUseSwarmTrackers();
     final trackers = await ChatLogic.loadSwarmTrackers();
-    final onionMode = await ChatLogic.loadOnionMode();
     if (!mounted) return;
     setState(() {
       if (_nameController.text.isEmpty) {
         _nameController.text = userConfig['user_name'] ?? 'User';
       }
       _selectedCityTheme = themeCity;
-      _useSwarmTrackers = useSwarm;
-      _onionMode = widget.onionMode || onionMode;
-      _selectedNetworkMode = _onionMode ? "Onion" : (useSwarm ? "Swarm" : "HTTP");
       _historySinceController.text = historySince;
       _activeRelayName = activeRelay['name'] ?? ChatLogic.defaultRelayName;
       _activeRelayUrl = activeRelay['url'] ?? ChatLogic.defaultRelay;
+      _selectedRelayPreset = _activeRelayName;
       _customTrackersController.text = trackers.join('\n');
       if (_authTokenController.text.isEmpty && activeRelay['public_key'] != null) {
         _authTokenController.text = activeRelay['public_key']!;
@@ -95,76 +83,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (_hostController.text.isEmpty && _activeRelayName.startsWith('Custom (')) {
         _hostController.text = _activeRelayUrl;
       }
-      if (_onionMode) {
-        _selectedPreset = _onionPreset;
-      } else if (useSwarm) {
-        if (trackers.length == 1 && trackers.first.contains('openwebtorrent')) {
-          _selectedPreset = _swarmOpenWtPreset;
-        } else if (trackers.length == 1 && trackers.first.contains('webtorrent.dev')) {
-          _selectedPreset = _swarmDevWtPreset;
-        } else {
-          _selectedPreset = _swarmAllPreset;
-        }
-      } else if (_selectedPreset != _activeRelayName) {
-        _selectedPreset = _activeRelayName;
-      }
     });
-  }
-
-  Future<void> _setOnionState(bool enabled) async {
-    if (kIsWeb && enabled) return;
-    if (_onionMode == enabled) return;
-    setState(() {
-      _onionMode = enabled;
-      if (enabled) {
-        _selectedNetworkMode = "Onion";
-        _selectedPreset = _onionPreset;
-      } else if (_selectedNetworkMode == "Onion") {
-        _selectedNetworkMode = _useSwarmTrackers ? "Swarm" : "HTTP";
-        _selectedPreset = _useSwarmTrackers ? _swarmAllPreset : _activeRelayName;
-      }
-    });
-    await ChatLogic.saveOnionMode(enabled);
-    if (mounted) {
-      widget.onOnionModeChanged?.call(enabled);
-    }
-  }
-
-  Future<void> _onNetworkModeChanged(String? val) async {
-    if (val == null) return;
-    if (val == "Onion") {
-      await _toggleOnionMode(true);
-      return;
-    }
-    await _setOnionState(false);
-    if (!mounted) return;
-    setState(() {
-      _selectedNetworkMode = val;
-    });
-    if (val == "Swarm" || val == "Auto") {
-      ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
-      setState(() => _useSwarmTrackers = true);
-      await ChatLogic.saveUseSwarmTrackers(true);
-    } else if (val == "DNS") {
-      // Dormant: DNS Stealth is hidden/disconnected unless enableDnsStealthMode is enabled.
-      ChatLogic.activeEnvironment = ChatLogic.enableDnsStealthMode
-          ? NetworkEnvironment.dnsStealth
-          : NetworkEnvironment.cloudHttp;
-    } else if (val == "Local Wi-Fi") {
-      ChatLogic.activeEnvironment = NetworkEnvironment.localWifi;
-    } else if (val == "HTTP") {
-      ChatLogic.activeEnvironment = NetworkEnvironment.cloudHttp;
-      setState(() {
-        _useSwarmTrackers = false;
-        _selectedPreset = _activeRelayName;
-      });
-      await ChatLogic.saveUseSwarmTrackers(false);
-    }
-    if (!mounted) return;
-    widget.onSettingsChanged?.call();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('📡 Network Mode Set: $val')),
-    );
   }
 
   Future<void> _saveHistorySince([String? preset]) async {
@@ -201,34 +120,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _onPresetSelected(String? val) async {
     if (val == null) return;
-    if (val == _onionPreset) {
-      await _toggleOnionMode(true);
-      return;
-    }
-    await _setOnionState(false);
-    if (!mounted) return;
-    if (val == _swarmAllPreset || val == _swarmOpenWtPreset || val == _swarmDevWtPreset) {
-      final trackers = val == _swarmOpenWtPreset
-          ? ['wss://tracker.openwebtorrent.com']
-          : (val == _swarmDevWtPreset
-              ? ['wss://tracker.webtorrent.dev']
-              : ChatLogic.defaultSwarmTrackers);
-      setState(() {
-        _selectedPreset = val;
-        _useSwarmTrackers = true;
-        _selectedNetworkMode = "Swarm";
-      });
-      await ChatLogic.saveUseSwarmTrackers(true);
-      await ChatLogic.saveSwarmTrackers(trackers);
-      await ChatLogic.saveActiveRelay(ChatLogic.defaultRelayName, ChatLogic.defaultRelay);
-      if (!mounted) return;
-      widget.onSettingsChanged?.call();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('🧲 Active Transport Saved: $val')),
-      );
-      return;
-    }
-
     String url = ChatLogic.defaultRelay;
     if (val.contains("ntfy.de")) {
       url = "https://ntfy.de";
@@ -238,10 +129,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       url = "https://ntfy.envs.net";
     } else if (val.contains("ntfy.sh")) {
       url = "https://ntfy.sh";
+    } else if (val == "Custom Private Server...") {
+      setState(() => _selectedRelayPreset = val);
+      return;
     }
 
     setState(() {
-      _selectedPreset = val;
+      _selectedRelayPreset = val;
       _activeRelayName = val;
       _activeRelayUrl = url;
     });
@@ -252,51 +146,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('🟢 Active Relay Saved: $val ($url)')),
-    );
-  }
-
-  Future<void> _toggleOnionMode(bool enabled) async {
-    if (kIsWeb && enabled) return;
-    setState(() {
-      _onionMode = enabled;
-      if (enabled) {
-        _selectedNetworkMode = "Onion";
-        _selectedPreset = _onionPreset;
-      } else {
-        _selectedNetworkMode = _useSwarmTrackers ? "Swarm" : "HTTP";
-        _selectedPreset = _useSwarmTrackers ? _swarmAllPreset : _activeRelayName;
-      }
-    });
-    await ChatLogic.saveOnionMode(enabled);
-    if (!mounted) return;
-    widget.onOnionModeChanged?.call(enabled);
-    widget.onSettingsChanged?.call();
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            enabled
-                ? '🧅 Dark Web Onion Mode ON — Dark Stealth Theme active; reconnect room to use .onion P2P'
-                : '🌐 Dark Web Onion Mode OFF — Restored $_selectedCityTheme theme',
-          ),
-        ),
-      );
-  }
-
-  Future<void> _toggleSwarmTrackers(bool enabled) async {
-    setState(() => _useSwarmTrackers = enabled);
-    await ChatLogic.saveUseSwarmTrackers(enabled);
-    if (!mounted) return;
-    widget.onSettingsChanged?.call();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          enabled
-              ? '🧲 Torrent Swarm Discovery enabled as primary WebRTC signaling'
-              : '🌐 Torrent Swarm disabled — using Cloud Relay & LAN only',
-        ),
-      ),
     );
   }
 
@@ -403,7 +252,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : "Custom ($labelHost)";
 
     setState(() {
-      _selectedPreset = customName;
+      _selectedRelayPreset = customName;
       _activeRelayName = customName;
       _activeRelayUrl = formattedUrl;
     });
@@ -432,12 +281,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     await ChatLogic.saveSwarmTrackers(list);
-    await ChatLogic.saveUseSwarmTrackers(true);
     final loaded = await ChatLogic.loadSwarmTrackers();
     if (!mounted) return;
     setState(() {
-      _useSwarmTrackers = true;
-      _selectedNetworkMode = 'Swarm';
       _customTrackersController.text = loaded.join('\n');
     });
     widget.onSettingsChanged?.call();
@@ -544,11 +390,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     Divider(color: borderAccent, height: 22),
-                    Text(
-                      _onionMode
-                          ? 'Active App Theme Palette (Overridden by Onion Dark):'
-                          : 'Active App Theme Palette:',
-                      style: const TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
+                    const Text(
+                      'Active App Theme Palette:',
+                      style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
                     ),
                     const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
@@ -567,7 +411,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 child: Text('🏙️ ${t.name}'),
                               ))
                           .toList(),
-                      onChanged: _onionMode ? null : _onThemeCitySelected,
+                      onChanged: _onThemeCitySelected,
                     ),
                   ],
                 ),
@@ -595,57 +439,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: const Text(
-                    'Tor Onion default, WebTorrent trackers, custom ntfy servers & history',
+                    'Tracker & relay diagnostics, custom servers, and history',
                     style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                   ),
                   childrenPadding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
                   children: [
-                    // -1. Dark Web Tor Onion Mode & Stealth Theme Override Card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12.0),
-                decoration: BoxDecoration(
-                  color: cardBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: _onionMode ? secondaryAccent : borderAccent,
-                    width: _onionMode ? 1.5 : 1,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '🧅 DARK WEB ONION MODE (TOR .ONION)',
-                            style: TextStyle(
-                              color: secondaryAccent,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            kIsWeb
-                                ? 'Not available in Web browsers (requires Windows or Android)'
-                                : 'Routes P2P over Tor v3 .onion sockets, blocks STUN/WebRTC leaks, and locks in the Dark-on-Dark Stealth Theme',
-                            style: const TextStyle(color: Color(0xFF8090A0), fontSize: 11),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch(
-                      value: kIsWeb ? false : _onionMode,
-                      onChanged: kIsWeb ? null : _toggleOnionMode,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // 0. Torrent Swarm Trackers & Live Health Scanner Card
+              // 0. Live Node Diagnostics Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
@@ -657,30 +456,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '🧲 TORRENT SWARM SIGNALING (DEFAULT)',
-                                style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
-                              ),
-                              const SizedBox(height: 2),
-                              const Text(
-                                'Uses fixed Room info_hash on wss:// trackers to open direct P2P WebRTC without ntfy limits',
-                                style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch(
-                          value: _useSwarmTrackers,
-                          activeThumbColor: secondaryAccent,
-                          onChanged: _toggleSwarmTrackers,
-                        ),
-                      ],
+                    Text(
+                      'TRACKER & RELAY DIAGNOSTICS',
+                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Test WebTorrent wss:// trackers and ntfy HTTP relays for reachability',
+                      style: TextStyle(color: Color(0xFF8090A0), fontSize: 11),
                     ),
                     const SizedBox(height: 8),
                     Row(
@@ -741,151 +524,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 14),
 
-              // 1. Live Relay Status Badge Card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12.0),
-                decoration: BoxDecoration(
-                  color: nestedBg,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _activeRelayName,
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _pingStatus,
-                            style: const TextStyle(color: Color(0xFF4CAF50), fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF4CAF50),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      ),
-                      onPressed: _pingRelay,
-                      child: const Text('Ping', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // Network Transport Mode Radio Button Card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12.0),
-                decoration: BoxDecoration(
-                  color: cardBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: borderAccent, width: 1),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'NETWORK TRANSPORT PIPELINE MODE:',
-                      style: TextStyle(color: secondaryAccent, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Force signaling method or leave Auto for smart network detection',
-                      style: TextStyle(color: Color(0xFF708090), fontSize: 11),
-                    ),
-                    const SizedBox(height: 6),
-                    Material(
-                      color: Colors.transparent,
-                      child: Column(
-                        children: [
-                          RadioListTile<String>(
-                            dense: true,
-                            activeColor: secondaryAccent,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('🧲 Torrent Swarm (Default - WebTorrent + LAN)', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-                            subtitle: const Text('Decentralized wss:// trackers + LAN P2P + cloud fallback', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
-                            value: 'Swarm',
-                            groupValue: _selectedNetworkMode,
-                            onChanged: _onNetworkModeChanged,
-                          ),
-                          RadioListTile<String>(
-                            dense: true,
-                            activeColor: secondaryAccent,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('⚡ Auto (Smart Network Probe)', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            subtitle: const Text('Probes network on launch & auto-selects optimal route', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
-                            value: 'Auto',
-                            groupValue: _selectedNetworkMode,
-                            onChanged: _onNetworkModeChanged,
-                          ),
-                          RadioListTile<String>(
-                            dense: true,
-                            activeColor: primaryAccent,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('🌐 HTTP / Cloud Relay Only', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            subtitle: const Text('Disable Torrent Swarm & use HTTP ntfy relay below', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
-                            value: 'HTTP',
-                            groupValue: _selectedNetworkMode,
-                            onChanged: _onNetworkModeChanged,
-                          ),
-                          // NOTE (Dormant): DNS Stealth UI option is hidden while enableDnsStealthMode is false.
-                          if (ChatLogic.enableDnsStealthMode)
-                            RadioListTile<String>(
-                              dense: true,
-                              activeColor: const Color(0xFF00FF66),
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('🛡️ DNS Stealth (Captive Portal / Unpaid Wi-Fi)', style: TextStyle(color: Colors.white, fontSize: 13)),
-                              subtitle: const Text('UDP Port 53 query signaling for hotel/Xfinity bypass', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
-                              value: 'DNS',
-                              groupValue: _selectedNetworkMode,
-                              onChanged: _onNetworkModeChanged,
-                            ),
-                          RadioListTile<String>(
-                            dense: true,
-                            activeColor: const Color(0xFFFFB74D),
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('🔌 Local Wi-Fi Socket Direct', style: TextStyle(color: Colors.white, fontSize: 13)),
-                            subtitle: const Text('Direct LAN socket highway (ports 8888/8889)', style: TextStyle(color: Color(0xFF8090A0), fontSize: 10)),
-                            value: 'Local Wi-Fi',
-                            groupValue: _selectedNetworkMode,
-                            onChanged: _onNetworkModeChanged,
-                          ),
-                          RadioListTile<String>(
-                            dense: true,
-                            activeColor: secondaryAccent,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text(
-                              '🧅 Dark Web Tor Onion (.onion P2P)',
-                              style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                            ),
-                            subtitle: Text(
-                              kIsWeb
-                                  ? 'Not supported in browsers (requires Windows or Android)'
-                                  : 'Tor v3 .onion sockets, blocks WebRTC/STUN leaks, enables Dark-on-Dark theme',
-                              style: const TextStyle(color: Color(0xFF8090A0), fontSize: 10),
-                            ),
-                            value: 'Onion',
-                            groupValue: _selectedNetworkMode,
-                            onChanged: kIsWeb ? null : _onNetworkModeChanged,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // 2. Server Preset Profile Card
+              // 1. Live Relay Status & Public Mirror Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12.0),
@@ -896,29 +535,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _activeRelayName,
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _pingStatus,
+                                style: const TextStyle(color: Color(0xFF4CAF50), fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF4CAF50),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          ),
+                          onPressed: _pingRelay,
+                          child: const Text('Ping', style: TextStyle(fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     const Text(
-                      'Active Swarm / Relay Preset Profile:',
+                      'Public ntfy Relay Mirror:',
                       style: TextStyle(color: Color(0xFF90A0B0), fontSize: 12),
                     ),
                     const SizedBox(height: 6),
                     Builder(
                       builder: (context) {
                         final presetOptions = [
-                          _swarmAllPreset,
-                          _swarmOpenWtPreset,
-                          _swarmDevWtPreset,
-                          if (!kIsWeb) _onionPreset,
                           "Public Relay (ntfy.sh)",
                           "Public Relay Envs (ntfy.envs.net)",
                           "Public Relay Europe (ntfy.de)",
                           "Public Relay Community (ntfy.tchncs.de)",
                           "Custom Private Server...",
                         ];
-                        if (!presetOptions.contains(_selectedPreset)) {
-                          presetOptions.add(_selectedPreset);
+                        if (!presetOptions.contains(_selectedRelayPreset)) {
+                          presetOptions.add(_selectedRelayPreset);
                         }
                         return DropdownButtonFormField<String>(
-                          value: _selectedPreset,
+                          value: _selectedRelayPreset,
                           dropdownColor: cardBg,
                           style: const TextStyle(color: Colors.white, fontSize: 14),
                           decoration: InputDecoration(

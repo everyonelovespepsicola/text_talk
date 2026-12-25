@@ -948,7 +948,7 @@ void main() {
     await rtcB.dispose();
   });
 
-  testWidgets('SettingsScreen displays Torrent Swarm toggle and live scanner button', (WidgetTester tester) async {
+  testWidgets('SettingsScreen exposes diagnostics scanner, relay presets, and custom trackers without redundant mode controls', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       const MaterialApp(
@@ -957,10 +957,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('TORRENT SWARM SIGNALING'), findsOneWidget);
-    expect(find.textContaining('Torrent Swarm (Default - WebTorrent + LAN)'), findsOneWidget);
-    expect(find.textContaining('Torrent Swarm (All wss:// Trackers - Default)'), findsOneWidget);
+    expect(find.textContaining('NETWORK TRANSPORT PIPELINE MODE'), findsNothing);
+    expect(find.textContaining('DARK WEB ONION MODE'), findsNothing);
+    expect(find.text('TRACKER & RELAY DIAGNOSTICS'), findsOneWidget);
     expect(find.text('Scan Trackers & Relays'), findsOneWidget);
+    expect(find.text('Ping'), findsOneWidget);
+    expect(find.textContaining('Custom Swarm Trackers'), findsOneWidget);
   });
 
   test('RoomTorrentManager seeds multi-chunk disk file, transfers via pull window, and verifies SHA-256', () async {
@@ -2274,6 +2276,11 @@ void main() {
     SharedPreferences.setMockInitialValues({
       ChatLogic.keySelectedCityTheme: 'Paris Twilight',
       ChatLogic.keyOnionMode: false,
+      'user_name': 'Mom',
+    });
+    ChatLogic.testRelayBus = InMemoryRelayBus();
+    addTearDown(() {
+      ChatLogic.testRelayBus = null;
     });
 
     await tester.pumpWidget(const TextTalkApp());
@@ -2283,41 +2290,37 @@ void main() {
     MaterialApp app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.theme!.scaffoldBackgroundColor, paris.backgroundColor);
 
-    await tester.tap(find.byTooltip('Settings & Profile'));
+    await tester.tap(find.text('Start chat'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Advanced Network & Relays'));
+    await tester.ensureVisible(find.text('🧅 Dark Web'));
     await tester.pumpAndSettle();
-
-    expect(find.textContaining('DARK WEB ONION MODE'), findsOneWidget);
-    final onionSwitchFinder = find.byType(Switch).first;
-    await tester.tap(onionSwitchFinder);
+    await tester.tap(find.text('🧅 Dark Web'));
     await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Chat Name (e.g. Family Chat)'), 'stealth');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Create Chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create Chat'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.theme!.scaffoldBackgroundColor, ThemeEngine.onionStealthTheme.backgroundColor);
     expect(app.theme!.cardColor, ThemeEngine.onionStealthTheme.cardColor);
     expect(app.theme!.colorScheme.primary, ThemeEngine.onionStealthTheme.primaryAccent);
     expect(await ChatLogic.loadThemeCity(), 'Paris Twilight');
-    expect(await ChatLogic.loadOnionMode(), isTrue);
 
-    // Turning Onion Mode back off restores the preserved city theme cleanly.
-    await tester.tap(onionSwitchFinder);
-    await tester.pumpAndSettle();
+    // Exiting Dark Web chat back to Home restores the preserved city theme cleanly.
+    await tester.tap(find.byTooltip('Back to Chats'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.theme!.scaffoldBackgroundColor, paris.backgroundColor);
-    expect(await ChatLogic.loadOnionMode(), isFalse);
 
-    // Selecting the Dark Web radio option inside NETWORK TRANSPORT PIPELINE MODE also enables it.
-    final onionRadio = find.text('🧅 Dark Web Tor Onion (.onion P2P)');
-    await tester.ensureVisible(onionRadio);
-    await tester.tap(onionRadio);
-    await tester.pumpAndSettle();
-
-    app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    expect(app.theme!.scaffoldBackgroundColor, ThemeEngine.onionStealthTheme.backgroundColor);
-    expect(await ChatLogic.loadOnionMode(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 8));
   });
 
   test('Room magnet encodes and parses v3 .onion endpoints cleanly', () {
