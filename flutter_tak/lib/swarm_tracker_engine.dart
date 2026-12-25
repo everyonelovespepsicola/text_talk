@@ -31,6 +31,7 @@ class SwarmTrackerEngine {
   final Map<String, Timer> _rtcTimeoutTimers = {};
   final Set<String> _handledOfferKeys = {};
   Timer? _keepaliveTimer;
+  DateTime _lastOfferBurstAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _started = false;
   bool _disposed = false;
   int _offerSeq = 0;
@@ -152,6 +153,9 @@ class SwarmTrackerEngine {
 
       final offers = await _buildEncryptedOffers(count: 3);
       if (_disposed || !_started || _sockets[trackerUrl] != ws) return;
+      if (offers.isNotEmpty) {
+        _lastOfferBurstAt = DateTime.now();
+      }
 
       ws.sendText(jsonEncode({
         'action': 'announce',
@@ -212,9 +216,18 @@ class SwarmTrackerEngine {
 
   Future<void> _reannounceIfNeeded() async {
     if (_disposed || !_started || _sockets.isEmpty) return;
-    final needsPeers = !rtcEngine.isConnected;
-    final offers = needsPeers ? await _buildEncryptedOffers(count: 2) : const <Map<String, dynamic>>[];
+    final knownOthers = (reportedSwarmPeerCount - 1).clamp(0, 12);
+    final needsPeers = !rtcEngine.isConnected || rtcEngine.openChannelCount < knownOthers;
+    final offerCount = !rtcEngine.isConnected
+        ? 2
+        : (knownOthers - rtcEngine.openChannelCount + 1).clamp(2, 4);
+    final offers = needsPeers
+        ? await _buildEncryptedOffers(count: offerCount)
+        : const <Map<String, dynamic>>[];
     if (_disposed || !_started) return;
+    if (offers.isNotEmpty) {
+      _lastOfferBurstAt = DateTime.now();
+    }
     for (final ws in List<SwarmWebSocket>.from(_sockets.values)) {
       ws.sendText(jsonEncode({
         'action': 'announce',
@@ -247,8 +260,16 @@ class SwarmTrackerEngine {
       }
 
       if (decoded['incomplete'] is int) {
-        _trackerSwarmCounts[trackerUrl] = decoded['incomplete'] as int;
+        final nextCount = decoded['incomplete'] as int;
+        _trackerSwarmCounts[trackerUrl] = nextCount;
         _emitStatus();
+        if (decoded['offer'] == null &&
+            decoded['answer'] == null &&
+            nextCount > rtcEngine.openChannelCount + 1 &&
+            DateTime.now().difference(_lastOfferBurstAt).inSeconds >= 6) {
+          _lastOfferBurstAt = DateTime.now();
+          unawaited(_reannounceIfNeeded());
+        }
       }
 
       final remoteTrackerPeerId = (decoded['peer_id'] ?? '').toString();

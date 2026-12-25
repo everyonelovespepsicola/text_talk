@@ -2949,6 +2949,66 @@ void main() {
       roomB.dispose();
     }
   });
+
+  test('SwarmTrackerEngine re-announces offers for 3rd peer when incomplete exceeds open channels', () async {
+    final hub = _FakeTrackerHub();
+    final rtcA = _FakeRtcP2pEngine(localClientId: 'c_a', myHandle: 'Win');
+    final rtcB = _FakeRtcP2pEngine(localClientId: 'c_b', myHandle: 'Apk');
+    final rtcC = _FakeRtcP2pEngine(localClientId: 'c_c', myHandle: 'Web');
+    rtcA.peerMirror = rtcB;
+    rtcB.peerMirror = rtcA;
+
+    final swarmA = SwarmTrackerEngine(
+      roomPin: 'swarm3way:991122',
+      localClientId: 'c_a',
+      myHandle: 'Win',
+      rtcEngine: rtcA,
+      trackerUrls: const ['wss://fake.tracker'],
+      socketConnector: hub.connect,
+    );
+    final swarmB = SwarmTrackerEngine(
+      roomPin: 'swarm3way:991122',
+      localClientId: 'c_b',
+      myHandle: 'Apk',
+      rtcEngine: rtcB,
+      trackerUrls: const ['wss://fake.tracker'],
+      socketConnector: hub.connect,
+    );
+    final swarmC = SwarmTrackerEngine(
+      roomPin: 'swarm3way:991122',
+      localClientId: 'c_c',
+      myHandle: 'Web',
+      rtcEngine: rtcC,
+      trackerUrls: const ['wss://fake.tracker'],
+      socketConnector: hub.connect,
+    );
+
+    try {
+      // Simulate A and B already connected to each other before C joins.
+      rtcA.setFakeOpenPeers({'c_b'});
+      rtcB.setFakeOpenPeers({'c_a'});
+      await swarmA.start();
+      await swarmB.start();
+      await Future.delayed(const Duration(milliseconds: 50));
+
+      // Now C joins as the 3rd peer; tracker reports incomplete=3, so A/B re-announce offers.
+      await swarmC.start();
+      for (int i = 0; i < 40; i++) {
+        if (rtcC.openPeerIds.isNotEmpty) break;
+        await Future.delayed(const Duration(milliseconds: 25));
+      }
+
+      expect(rtcC.openPeerIds, isNotEmpty);
+      expect(rtcA.openPeerIds.contains('c_c') || rtcB.openPeerIds.contains('c_c'), isTrue);
+    } finally {
+      await swarmA.dispose();
+      await swarmB.dispose();
+      await swarmC.dispose();
+      await rtcA.dispose();
+      await rtcB.dispose();
+      await rtcC.dispose();
+    }
+  });
 }
 
 class _StubFailOnceHttpClient extends http.BaseClient {
