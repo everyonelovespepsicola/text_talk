@@ -1,5 +1,8 @@
 # Agent Project Rules & Directives
 
+## Question-Only Trigger (`???`)
+- **Three or More Question Marks = Question Only:** Whenever the user's message contains `???` (three or more consecutive question marks), treat the request as a **question only**. You may inspect files or run read-only lookups to answer accurately, but do NOT modify, create, delete, build, deploy, or commit files until the user explicitly asks you to make changes.
+
 ## Repository Scope (`original/`)
 - **Do Not Work on `original/`:** The `original/` directory is an old project retained only for reference. Do NOT modify, build, test, or otherwise work on files inside `original/` unless explicitly directed by the user.
 
